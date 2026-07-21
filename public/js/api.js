@@ -41,4 +41,6 @@ const api = {
   getResults: (suiteName) => request('GET', `/api/suites/${encodeURIComponent(suiteName)}/results`),
   getResult: (suiteName, fileName) =>
     request('GET', `/api/suites/${encodeURIComponent(suiteName)}/results/${encodeURIComponent(fileName)}`),
+  getScenarioHistory: (suiteName, scenarioId) =>
+    request('GET', `/api/suites/${encodeURIComponent(suiteName)}/scenarios/${encodeURIComponent(scenarioId)}/history`),
 };

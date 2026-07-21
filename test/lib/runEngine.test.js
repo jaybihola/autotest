@@ -135,6 +135,19 @@ test('runSuite: inline assertionCode runs against the real request/response and 
     assert.match(results[1].reason, /assertion returned false/);
     assert.equal(results[2].status, 'error');
     assert.match(results[2].reason, /assertion threw: boom/);
+
+    const passAssert = results[0].asserts.find((a) => a.type === 'assertionCode');
+    assert.equal(passAssert.status, 'pass');
+    assert.equal(passAssert.expected, true);
+    assert.equal(passAssert.actual, true);
+
+    const failAssert = results[1].asserts.find((a) => a.type === 'assertionCode');
+    assert.equal(failAssert.status, 'fail');
+    assert.equal(failAssert.actual, false);
+
+    const errorAssert = results[2].asserts.find((a) => a.type === 'assertionCode');
+    assert.equal(errorAssert.status, 'error');
+    assert.match(errorAssert.actual, /threw: boom/);
   });
 });
 

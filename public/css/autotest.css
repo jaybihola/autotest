@@ -193,12 +193,35 @@ pre {
 
 .summary-line { color: var(--text-dim); font-size: 13px; }
 
-.detail-row td { background: var(--bg); }
-
 a.link { color: var(--link); text-decoration: none; cursor: pointer; }
 a.link:hover { text-decoration: underline; }
 
 .empty-state { color: var(--text-dim); padding: 24px; text-align: center; }
+
+/* ---------- Modal dialog (confirm/prompt replacement) ---------- */
+
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 100;
+}
+
+.modal-box {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 20px;
+  width: 380px;
+  max-width: calc(100vw - 40px);
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.45);
+}
+
+.modal-box .dialog-input { width: 100%; }
+.modal-box .dialog-error { color: var(--fail); font-size: 13px; margin: 8px 0 0; }
 
 /* ---------- Header: suite switcher (pills, not a <select>) ---------- */
 
@@ -304,6 +327,25 @@ a.link:hover { text-decoration: underline; }
 
 #live-run-list li.clickable { cursor: pointer; }
 #live-run-list li.clickable:hover { background: rgba(255, 255, 255, 0.05); }
+
+#scenario-history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+#scenario-history-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 2px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+#scenario-history-list li:hover { background: rgba(255, 255, 255, 0.05); }
 .scenario-desc {
   color: var(--text-dim);
   font-size: 12px;
@@ -346,24 +388,46 @@ a.link:hover { text-decoration: underline; }
 .tab-button:hover { filter: none; color: var(--text); }
 .tab-button.active { color: var(--text); border-bottom-color: var(--accent); }
 
+/* #scenario-detail-view is toggled to display:flex (not block) in JS specifically so this column
+   layout works: #config-header/#config-empty stay their natural size, and #config-form (the
+   split) gets whatever height is left, bounded rather than growing to fit content. Without a
+   bounded height here, .pane-detail's own overflow-y:auto would scroll the whole view as one
+   unit, and the two columns below couldn't scroll independently of each other. */
+#scenario-detail-view {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
 /* Request/Response split (Postman-style). align-items defaults to stretch so both columns match
    the taller one's height instead of each shrinking to its own content (was the "not full height,
-   lots of empty space" bug — do not add align-items: start back). */
+   lots of empty space" bug — do not add align-items: start back). flex/min-height/overflow below
+   make this split itself fill the remaining space in #scenario-detail-view (rather than grow with
+   content), so .request-pane/.response-pane's own overflow-y can scroll independently instead of
+   sharing one outer scrollbar between them. */
 .request-response-split {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 0;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .request-pane {
   min-width: 0;
   padding-right: 20px;
+  height: 100%;
+  overflow-y: auto;
 }
 
 .response-pane {
   min-width: 0;
   padding-left: 20px;
   border-left: 1px solid var(--border-subtle);
+  height: 100%;
+  overflow-y: auto;
 }
 
 .config-identity { margin-bottom: 16px; }
@@ -414,18 +478,107 @@ a.link:hover { text-decoration: underline; }
 .field-list { display: flex; flex-direction: column; gap: 8px; }
 .field-list label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-dim); }
 
+/* A real, fixed height — not min-height/auto — so CodeMirror's own internal layout (see
+   viewportMargin in codeEditor.js) actually fills this box instead of only sizing to content and
+   leaving the rest as a dead gap. Read-only viewers override this back to auto below. */
 .CodeMirror {
-  height: auto;
-  min-height: 320px;
+  height: 320px;
   border: 1px solid var(--border);
   border-radius: 5px;
   font-family: var(--mono);
   font-size: 13px;
+  line-height: 1.5;
 }
+
+/* Retint the material-darker CDN theme's chrome (background/gutters/cursor/selection) to match
+   the app's own palette instead of leaving a visibly separate "material" box — syntax token
+   colors (keywords/strings/etc.) are left as material-darker provides them, only the frame around
+   them changes. Selectors mirror the theme's own .cm-s-material-darker-scoped rules so these win
+   on specificity too, not just load order (see workbench.html for why autotest.css loads last).
+   One rule set, no separate variant for editable vs read-only — every CodeMirror instance in the
+   app (editable or not) goes through the same attachCodeEditor() and gets the same look; the only
+   difference between them is the `readOnly` option itself. */
+.cm-s-material-darker.CodeMirror {
+  background-color: var(--bg);
+  color: var(--text);
+}
+
+.cm-s-material-darker .CodeMirror-gutters {
+  background-color: var(--bg);
+  border-right: 1px solid var(--border-subtle);
+}
+
+.cm-s-material-darker .CodeMirror-linenumber { color: var(--text-dim); }
+.cm-s-material-darker .CodeMirror-cursor { border-left-color: var(--accent); }
+.cm-s-material-darker div.CodeMirror-selected { background: var(--accent-dim); }
+.cm-s-material-darker .CodeMirror-foldgutter-open:after,
+.cm-s-material-darker .CodeMirror-foldgutter-folded:after { color: var(--text-dim); }
 
 /* Shared-assertion snippet editor: right pane grows wider (see .snippet-expanded) while it's open,
    so it doesn't have to be squeezed into the normal 320px sidebar to stay readable. */
-#snippet-editor .CodeMirror { min-height: 220px; }
+#snippet-editor .CodeMirror { height: 220px; }
+
+/* Read-only JSON viewers (Response pane, history detail) — the fixed 320px height above is for
+   editable bodies that should fill a real box; these are just display, so size to content instead
+   (see viewportMargin: Infinity for readOnly in codeEditor.js, which makes that actually true). */
+.json-viewer { margin-bottom: 12px; }
+.json-viewer .CodeMirror { height: auto; }
+
+/* ---------- Center pane: History drill-down ---------- */
+/* One row of a run's scenario table, clicked to pop the detail panel up on the right — same
+   two-column split pattern as .request-response-split, collapsed to one column until a scenario
+   is selected. #history-view/#history-run-level give this a bounded height (rather than letting
+   .pane-detail's outer overflow-y:auto scroll everything as one unit) so the table and the detail
+   panel can each scroll independently instead of sharing one scrollbar. */
+
+#history-view { height: 100%; }
+
+#history-run-level {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.history-run-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.history-run-split.has-detail {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 20px;
+}
+
+.history-run-table-col {
+  min-width: 0;
+  height: 100%;
+  overflow-y: auto;
+}
+
+.history-scenario-panel {
+  min-width: 0;
+  padding-left: 20px;
+  border-left: 1px solid var(--border-subtle);
+  height: 100%;
+  overflow-y: auto;
+}
+
+#history-scenario-table tr.selected td { background: var(--accent-dim); }
+#history-scenario-table .scenario-id-cell { font-family: var(--mono); font-size: 12px; white-space: nowrap; }
+#history-scenario-table .scenario-id-cell .status-dot { margin-right: 6px; }
+
+/* ---------- Asserts breakdown (Response pane + history detail panel) ---------- */
+
+.asserts-table { margin-bottom: 8px; }
+.asserts-table code { font-family: var(--mono); font-size: 12px; }
+.assert-row.assert-fail td { color: var(--fail); }
+.assert-row.assert-error td { color: var(--error); }
+
 .tag-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
 .tag {
   background: var(--bg-input);

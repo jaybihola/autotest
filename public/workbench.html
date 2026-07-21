@@ -3,10 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <title>autotest — Workbench</title>
-  <link rel="stylesheet" href="/css/autotest.css" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/theme/material-darker.min.css" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/hint/show-hint.min.css" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/fold/foldgutter.min.css" />
+  <!-- Loaded last so autotest.css's CodeMirror color overrides (below) win the cascade over the
+       CDN theme's own same-specificity rules. -->
+  <link rel="stylesheet" href="/css/autotest.css" />
 </head>
 <body>
   <header class="topbar">
@@ -157,15 +160,57 @@
       </div>
 
       <div id="history-view" style="display:none;">
-        <h1 style="margin-bottom:12px;">Suite history</h1>
-        <p class="hint" style="margin:0 0 10px;">Every run (GUI or CLI) for this suite, permanently saved.</p>
-        <div class="table-scroll">
-          <table id="runs-table">
-            <thead><tr><th>Started</th><th>Total</th><th>Pass</th><th>Fail</th><th>Error</th></tr></thead>
-            <tbody id="runs-body"></tbody>
-          </table>
+        <!-- Level 1: every past run for this suite -->
+        <div id="history-runs-level">
+          <h1 style="margin-bottom:12px;">Suite history</h1>
+          <p class="hint" style="margin:0 0 10px;">Every run (GUI or CLI) for this suite, permanently saved.</p>
+          <div class="table-scroll">
+            <table id="runs-table">
+              <thead><tr><th>Started</th><th>Total</th><th>Pass</th><th>Fail</th><th>Error</th></tr></thead>
+              <tbody id="runs-body"></tbody>
+            </table>
+          </div>
+          <div id="results-empty-state" class="empty-state" style="display:none;">No runs yet — click Run on the left.</div>
         </div>
-        <div id="results-empty-state" class="empty-state" style="display:none;">No runs yet — click Run on the left.</div>
+
+        <!-- Level 2: one run's scenario table, with a detail panel that pops up to its right when
+             a row is clicked (rather than navigating away to a separate full-page view). -->
+        <div id="history-run-level" style="display:none;">
+          <button class="secondary" id="history-back-to-runs">← Back to runs</button>
+          <p class="hint" id="history-run-summary" style="margin:10px 0 12px;"></p>
+          <div class="row" style="margin-bottom:10px;">
+            <input type="text" id="history-run-filter" placeholder="filter, e.g. AV-*" />
+            <label class="row" style="gap:6px; font-size:13px; color:var(--text-dim);">
+              <input type="checkbox" id="history-only-failures" /> Only failed/error
+            </label>
+          </div>
+
+          <div id="history-run-split" class="history-run-split">
+            <div class="history-run-table-col">
+              <div class="table-scroll">
+                <table id="history-scenario-table">
+                  <thead><tr><th>ID</th><th>Description</th><th>Status</th><th>Duration</th></tr></thead>
+                  <tbody id="history-scenario-list"></tbody>
+                </table>
+              </div>
+              <div id="history-run-empty-state" class="empty-state" style="display:none;">No scenarios match.</div>
+            </div>
+
+            <div id="history-scenario-panel" class="history-scenario-panel" style="display:none;">
+              <div class="detail-header">
+                <div>
+                  <h1 id="history-scenario-title" style="margin:0 0 2px;"></h1>
+                  <p class="hint" id="history-scenario-desc" style="margin:0;"></p>
+                </div>
+                <div class="row">
+                  <span class="row" id="history-scenario-badges"></span>
+                  <button class="secondary" id="history-scenario-close" title="Close">✕</button>
+                </div>
+              </div>
+              <div id="history-scenario-detail"></div>
+            </div>
+          </div>
+        </div>
       </div>
     </main>
 
@@ -177,6 +222,15 @@
           <span class="summary-line" id="live-run-summary"></span>
         </div>
         <ul id="live-run-list"></ul>
+      </div>
+
+      <div class="panel" id="scenario-history-panel" style="display:none;">
+        <div class="row" style="justify-content:space-between; margin-bottom:8px;">
+          <strong>Scenario history</strong>
+          <a class="link" id="scenario-history-view-all">View all runs</a>
+        </div>
+        <ul id="scenario-history-list"></ul>
+        <p class="hint" id="scenario-history-empty" style="margin:4px 0 0; display:none;">No past runs yet for this scenario.</p>
       </div>
 
       <div class="panel">
@@ -218,6 +272,9 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/javascript/javascript.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/hint/show-hint.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/fold/foldcode.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/fold/foldgutter.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/fold/brace-fold.min.js"></script>
   <script src="/js/api.js"></script>
   <script src="/js/codeEditor.js"></script>
   <script src="/js/workbench.js"></script>
