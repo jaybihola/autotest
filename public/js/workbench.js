@@ -136,22 +136,104 @@ async function persist() {
   await api.saveSuite(currentSuiteName, currentSuite);
 }
 
-// ---------- sessionStorage — restores selected suite + filter text across a real page refresh ----------
+// ---------- Per-suite UI state cache — switching suites (or refreshing) doesn't lose your place ----------
+// Keyed by suite name, sessionStorage-backed so it survives a real page refresh. Snapshotted right
+// before switching away from a suite (snapshotCurrentSuiteUiState), restored as the default when
+// switching back into it (loadSuite) — overridden by explicit URL params when navigating via
+// back/forward or a pasted URL (see restoreFromUrl below), since those are a more specific signal
+// than "whatever this suite last looked like."
 
-const STORAGE_KEY = 'autotest.workbenchState';
+const SUITE_UI_STATE_KEY = 'autotest.suiteUiState';
 
-function saveUiState(partial) {
-  const current = JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? '{}');
-  sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ ...current, ...partial }));
-}
-
-function loadUiState() {
+function loadSuiteUiStateCache() {
   try {
-    return JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? '{}');
+    return JSON.parse(sessionStorage.getItem(SUITE_UI_STATE_KEY) ?? '{}');
   } catch {
     return {};
   }
 }
+
+const suiteUiState = loadSuiteUiStateCache();
+
+// Also carries resultsById (this session's live run results — status dots, Response pane content)
+// so those survive a suite switch, a refresh, or the back/forward buttons too, not just which
+// scenario/view was open. Called both when leaving a suite (loadSuite) and every time a live run
+// produces a new result (see scenario:done below) — the latter matters because a refresh can
+// happen without ever switching suites, so leaving-a-suite alone wouldn't be enough to persist it.
+function snapshotCurrentSuiteUiState() {
+  if (!currentSuiteName) return;
+  suiteUiState[currentSuiteName] = {
+    selectedScenarioId,
+    filterText: document.getElementById('filter-input').value,
+    viewMode,
+    activeRequestSubTab,
+    resultsById,
+  };
+  sessionStorage.setItem(SUITE_UI_STATE_KEY, JSON.stringify(suiteUiState));
+}
+
+// ---------- URL-based navigation — back/forward/refresh restore the exact suite/scenario/view ----------
+
+function buildUrlParams() {
+  const params = new URLSearchParams();
+  if (currentSuiteName) params.set('suite', currentSuiteName);
+  if (viewMode === 'history') {
+    params.set('view', 'history');
+    if (currentRunFile) {
+      params.set('run', currentRunFile);
+      if (selectedHistoryScenarioId) params.set('historyScenario', selectedHistoryScenarioId);
+    }
+  } else if (selectedScenarioId) {
+    params.set('scenario', selectedScenarioId);
+  }
+  return params;
+}
+
+// Call after any discrete navigation action (selecting a scenario, entering history, opening a
+// run, etc.) so it becomes a real, back/forward-able browser history entry. `push=false` is used
+// when we're already navigating *to* this exact URL (restoreFromUrl/popstate) — pushing again
+// there would create a duplicate entry (or a loop, on popstate).
+function syncUrl(push) {
+  const qs = buildUrlParams().toString();
+  const url = `${location.pathname}${qs ? `?${qs}` : ''}`;
+  if (url === location.pathname + location.search) return;
+  history[push ? 'pushState' : 'replaceState']({ app: true }, '', url);
+}
+
+// Reconstructs the whole app's state from the current URL. Used for the initial page load and for
+// popstate (back/forward) — same logic either way, since both are "the URL changed out from under
+// us, make the UI match it."
+async function restoreFromUrl() {
+  const params = new URLSearchParams(location.search);
+  const requestedSuite = params.get('suite');
+  const view = params.get('view') === 'history' ? 'history' : 'scenario';
+  const scenarioId = params.get('scenario');
+  const runFile = params.get('run');
+  const historyScenarioId = params.get('historyScenario');
+
+  const suites = await api.getSuites();
+  const targetSuite = requestedSuite && suites.some((s) => s.name === requestedSuite) ? requestedSuite : suites[0]?.name;
+  renderSuiteSwitcher(suites, targetSuite);
+  if (!targetSuite) return;
+
+  if (targetSuite !== currentSuiteName) await loadSuite(targetSuite);
+
+  if (view === 'history') {
+    viewMode = 'history';
+    renderCenterPane();
+    if (runFile) {
+      await openRunDetail(runFile, { fromUrl: true });
+      if (historyScenarioId) openHistoryScenarioDetail(historyScenarioId, { fromUrl: true });
+    }
+  } else if (scenarioId) {
+    selectScenario(scenarioId, { fromUrl: true });
+  }
+  syncUrl(false); // normalize (e.g. drop an invalid suite/scenario param) without adding a history entry
+}
+
+window.addEventListener('popstate', () => {
+  restoreFromUrl();
+});
 
 // ---------- Right-pane collapse ----------
 
@@ -311,16 +393,26 @@ function renderSuiteSwitcher(suites, activeName) {
     )
     .join('');
   suiteSwitcher.querySelectorAll('[data-suite]').forEach((btn) => {
-    btn.addEventListener('click', () => loadSuite(btn.dataset.suite));
+    btn.addEventListener('click', () => switchToSuite(btn.dataset.suite));
   });
 }
 
+// User explicitly picked a suite (pill click, or just created one) — as opposed to loadSuite()
+// alone, which is also used internally by restoreFromUrl() where a new history entry would be
+// wrong (we're already navigating to that URL).
+async function switchToSuite(name) {
+  if (name === currentSuiteName) return;
+  await loadSuite(name);
+  syncUrl(true);
+}
+
+// Used only for "just created a new suite, switch to it" — plain restoreFromUrl() handles the
+// normal startup/back-forward case, where a specific suite/scenario/view may already be requested.
 async function loadSuites(selectName) {
   const suites = await api.getSuites();
-  const restored = selectName ?? loadUiState().suiteName;
-  const activeName = restored && suites.some((s) => s.name === restored) ? restored : suites[0]?.name;
+  const activeName = selectName && suites.some((s) => s.name === selectName) ? selectName : suites[0]?.name;
   renderSuiteSwitcher(suites, activeName);
-  if (activeName) await loadSuite(activeName);
+  if (activeName) await switchToSuite(activeName);
 }
 
 function renderSharedAssertions() {
@@ -386,17 +478,23 @@ document.getElementById('add-shared-assertion-button').addEventListener('click',
 });
 
 async function loadSuite(name) {
+  snapshotCurrentSuiteUiState(); // remember where we were in the outgoing suite, under its own name
+
   currentSuiteName = name;
   currentSuite = await api.getSuite(name);
   templateNames = await api.getTemplates(name);
-  resultsById = {};
-  selectedScenarioId = null;
-  saveUiState({ suiteName: name });
   suiteSwitcher.querySelectorAll('.suite-pill').forEach((btn) => btn.classList.toggle('active', btn.dataset.suite === name));
 
-  const restoredFilter = loadUiState().filterText ?? '';
+  // Restore this suite's own last-known filter/scenario/view/results (this is what makes
+  // switching suites, refreshing, and back/forward all not clear state) — restoreFromUrl() may
+  // immediately override the scenario/view below with an explicit URL param, since that's a more
+  // specific request than "however I left it."
+  const cached = suiteUiState[name] ?? {};
+  resultsById = cached.resultsById ?? {};
+  const restoredFilter = cached.filterText ?? '';
   document.getElementById('filter-input').value = restoredFilter;
   currentFilter = parseFilter(restoredFilter);
+  activeRequestSubTab = cached.activeRequestSubTab ?? 'body';
 
   document.getElementById('setting-description').value = currentSuite.description ?? '';
   document.getElementById('setting-baseurl').value = currentSuite.baseUrl ?? '';
@@ -410,8 +508,14 @@ async function loadSuite(name) {
   });
 
   renderSharedAssertions();
+
+  isCreatingNew = false;
+  const cachedScenarioId = cached.selectedScenarioId ?? null;
+  selectedScenarioId =
+    cachedScenarioId && currentSuite.scenarios.some((s) => s.id === cachedScenarioId) ? cachedScenarioId : null;
   renderScenarioList();
-  viewMode = 'scenario';
+
+  viewMode = cached.viewMode ?? 'scenario';
   disposeReadOnlyEditors(activeHistoryEditors);
   activeHistoryEditors = [];
   currentRunFile = null;
@@ -444,6 +548,35 @@ document.getElementById('save-settings-button').addEventListener('click', async 
     currentSuite = backup;
     setStatus(`Failed to save: ${err.message}`, true);
   }
+});
+
+// Resets this suite's session-only view state (selected scenario, filter, live run status dots,
+// which sub-tab/mode was open) back to a blank slate — does not touch the suite's scenarios or
+// its persisted Suite history (those are real files on disk, untouched by any of this).
+document.getElementById('clear-suite-state-button').addEventListener('click', () => {
+  resultsById = {};
+  selectedScenarioId = null;
+  isCreatingNew = false;
+  activeRequestSubTab = 'body';
+  viewMode = 'scenario';
+  currentRunFile = null;
+  currentRunData = null;
+  selectedHistoryScenarioId = null;
+  historyOnlyFailures = false;
+  historyRunFilterText = '';
+  document.getElementById('filter-input').value = '';
+  currentFilter = undefined;
+
+  delete suiteUiState[currentSuiteName];
+  sessionStorage.setItem(SUITE_UI_STATE_KEY, JSON.stringify(suiteUiState));
+
+  renderScenarioList();
+  disposeReadOnlyEditors(activeHistoryEditors);
+  activeHistoryEditors = [];
+  showHistorySubView('runs');
+  renderCenterPane();
+  syncUrl(true);
+  setStatus(`Cleared session state for "${currentSuiteName}" — Suite history is untouched.`);
 });
 
 document.getElementById('new-suite-button').addEventListener('click', async () => {
@@ -547,13 +680,14 @@ function renderScenarioList() {
   });
 }
 
-function selectScenario(id) {
+function selectScenario(id, { fromUrl = false } = {}) {
   selectedScenarioId = id;
   isCreatingNew = false;
   activeRequestSubTab = 'body';
   viewMode = 'scenario';
   renderScenarioList();
   renderCenterPane();
+  if (!fromUrl) syncUrl(true);
 }
 
 // ---------- Center pane: two modes — scenario detail (Postman-style Request/Response split), or suite history ----------
@@ -858,8 +992,10 @@ async function jumpToScenarioHistoryEntry(fileName, scenarioId) {
   activeHistoryEditors = [];
   showHistorySubView('runs');
   renderCenterPane();
-  await openRunDetail(fileName);
-  openHistoryScenarioDetail(scenarioId);
+  // One user action, one history entry — only the final step pushes (see fromUrl on both calls).
+  await openRunDetail(fileName, { fromUrl: true });
+  openHistoryScenarioDetail(scenarioId, { fromUrl: true });
+  syncUrl(true);
 }
 
 document.getElementById('scenario-history-view-all').addEventListener('click', () => {
@@ -908,7 +1044,6 @@ document.getElementById('add-scenario-button').addEventListener('click', () => {
 
 document.getElementById('filter-input').addEventListener('input', (e) => {
   currentFilter = parseFilter(e.target.value);
-  saveUiState({ filterText: e.target.value });
   renderScenarioList();
 });
 
@@ -966,6 +1101,8 @@ document.getElementById('run-button').addEventListener('click', async () => {
       renderScenarioList();
     } else if (event.type === 'scenario:done') {
       resultsById[event.result.id] = event.result;
+      snapshotCurrentSuiteUiState(); // persist immediately — a refresh mid-run (or right after)
+                                     // shouldn't lose results just because no suite switch happened
       inFlightScenarioId = null;
       doneCount += 1;
       progressFill.style.width = `${Math.round((doneCount / targets.length) * 100)}%`;
@@ -1406,10 +1543,14 @@ function showHistorySubView(sub) {
 
 document.getElementById('history-nav-button').addEventListener('click', () => {
   viewMode = 'history';
+  currentRunFile = null;
+  currentRunData = null;
+  selectedHistoryScenarioId = null;
   disposeReadOnlyEditors(activeHistoryEditors);
   activeHistoryEditors = [];
   showHistorySubView('runs');
   renderCenterPane();
+  syncUrl(true);
 });
 
 // ---------- Level 1: every past run ----------
@@ -1454,7 +1595,7 @@ async function loadResults() {
 
 // ---------- Level 2: one run's scenario list (compact rows — id/description/status/duration only) ----------
 
-async function openRunDetail(fileName) {
+async function openRunDetail(fileName, { fromUrl = false } = {}) {
   currentRunFile = fileName;
   currentRunData = await api.getResult(currentSuiteName, fileName);
   historyOnlyFailures = false;
@@ -1465,6 +1606,7 @@ async function openRunDetail(fileName) {
   renderRunSummary();
   renderHistoryScenarioList();
   showHistorySubView('run');
+  if (!fromUrl) syncUrl(true);
 }
 
 function renderRunSummary() {
@@ -1519,7 +1661,13 @@ document.getElementById('history-only-failures').addEventListener('change', (e) 
 });
 
 document.getElementById('history-back-to-runs').addEventListener('click', () => {
+  currentRunFile = null;
+  currentRunData = null;
+  selectedHistoryScenarioId = null;
+  disposeReadOnlyEditors(activeHistoryEditors);
+  activeHistoryEditors = [];
   showHistorySubView('runs');
+  syncUrl(true);
 });
 
 // ---------- Detail panel: one historical scenario, popped up beside the table ----------
@@ -1567,7 +1715,7 @@ function historyScenarioDetailHtml(result) {
       .join('')}`;
 }
 
-function openHistoryScenarioDetail(id) {
+function openHistoryScenarioDetail(id, { fromUrl = false } = {}) {
   selectedHistoryScenarioId = id;
   const result = currentRunData.results.find((r) => r.id === id);
   renderHistoryScenarioList(); // re-render so the clicked row picks up the .selected highlight
@@ -1588,6 +1736,7 @@ function openHistoryScenarioDetail(id) {
   document.getElementById('history-run-split').classList.add('has-detail');
   document.getElementById('history-scenario-panel').style.display = 'block';
   activeHistoryEditors = mountReadOnlyJsonViewers(detailEl);
+  if (!fromUrl) syncUrl(true);
 }
 
 function closeHistoryScenarioPanel() {
@@ -1601,8 +1750,9 @@ function closeHistoryScenarioPanel() {
 document.getElementById('history-scenario-close').addEventListener('click', () => {
   closeHistoryScenarioPanel();
   renderHistoryScenarioList(); // drop the .selected highlight on the now-closed row
+  syncUrl(true);
 });
 
 // ---------- Init ----------
 
-loadSuites();
+restoreFromUrl();
