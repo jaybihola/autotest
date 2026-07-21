@@ -8,7 +8,8 @@
 // to span suites and tab types instead of just scenarios within one suite.
 
 const workbenchGrid = document.getElementById('workbench-grid');
-const snippetEditor = document.getElementById('snippet-editor');
+const snippetEditorOverlay = document.getElementById('snippet-editor-overlay');
+const templateEditorOverlay = document.getElementById('template-editor-overlay');
 const scenarioList = document.getElementById('scenario-list');
 const emptyState = document.getElementById('empty-state');
 
@@ -34,6 +35,10 @@ let inFlightScenarioId = null;
 
 // -- Suite-detail tab's scenario list/filter --
 let currentFilter = undefined;
+let activeSettingsPanel = 'scenarios'; // 'scenarios' | 'settings' | 'headers' | 'templates' | 'shared' — which middle-B panel shows
+let flowSelectedId = null; // clicked (not opened) scenario row — highlights its dependency chain
+let scenarioHistoryCache = {}; // { [suiteName]: { [scenarioId]: historyEntry[] } } for row sparklines
+let expandedFlowSteps = new Set(); // scenario ids currently showing their per-step sub-rows
 
 // -- Scenario tab's editor state --
 let selectedScenarioId = null;
@@ -83,8 +88,30 @@ function escapeHtml(str) {
   return str.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 }
 
+// Grows a textarea.auto-grow to fit its content (no internal scrollbar, no fixed row count) — reset
+// to 'auto' first so shrinking (deleting text) is picked up too, not just growth.
+function autoGrowTextarea(el) {
+  el.style.height = 'auto';
+  el.style.height = `${el.scrollHeight}px`;
+}
+document.querySelectorAll('textarea.auto-grow').forEach((el) => {
+  el.addEventListener('input', () => autoGrowTextarea(el));
+});
+
 const EMPTY_STATE_ICON =
   '<svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z"/></svg>';
+
+// A row/list rebuilt via innerHTML in response to a click (the common pattern throughout this file)
+// places fresh DOM nodes directly under the cursor that triggered the rebuild. Chromium/WebKit
+// re-run :hover hit-testing on that repaint even without a real mousemove, so the newly created
+// button under the pointer can render as "hovered" despite never having been touched — that's the
+// "buttons look hovered when the mouse isn't on them" bug. Disabling pointer events for the two
+// frames immediately after the rebuild skips that hit-test; real hover resumes as soon as the mouse
+// actually moves. Call this right after setting a container's innerHTML.
+function suppressHoverFlicker(container) {
+  container.style.pointerEvents = 'none';
+  requestAnimationFrame(() => requestAnimationFrame(() => (container.style.pointerEvents = '')));
+}
 
 // ---------- Modal dialog (replaces native confirm()/prompt()/alert()) ----------
 
@@ -308,6 +335,68 @@ document.getElementById('toggle-right-pane').addEventListener('click', () => {
   workbenchGrid.classList.toggle('right-collapsed');
 });
 
+// ---------- Draggable pane dividers ----------
+// Each .pane-resizer strip drags one CSS custom property (read by the grid-template-columns of
+// .workbench-grid or .suite-detail-split — see autotest.css), persisted across the session so a
+// dragged width survives a page refresh. `grow: 'right'` means dragging the handle right increases
+// that width (panes anchored on their left edge); the side pane is anchored on its right edge, so
+// dragging its handle right shrinks it instead.
+const PANE_RESIZE_CONFIG = {
+  tree: { cssVar: '--tree-pane-width', min: 200, max: 480, default: 280, grow: 'right' },
+  side: { cssVar: '--side-pane-width', min: 240, max: 480, default: 320, grow: 'left' },
+  // Middle A is just page-nav + a couple of quick actions now (the scenario table itself lives in
+  // middle B) — it doesn't need much room, and only a small range of adjustment, not the wide/very
+  // resizable treatment that made sense when it held the table.
+  flow: { cssVar: '--flow-pane-width', min: 180, max: 320, default: 240, grow: 'right' },
+};
+const PANE_WIDTHS_KEY = 'autotest.paneWidths';
+const paneWidths = loadJsonFromSession(PANE_WIDTHS_KEY, {});
+
+function applyPaneWidth(name) {
+  const cfg = PANE_RESIZE_CONFIG[name];
+  document.documentElement.style.setProperty(cfg.cssVar, `${paneWidths[name] ?? cfg.default}px`);
+}
+Object.keys(PANE_RESIZE_CONFIG).forEach(applyPaneWidth);
+
+document.querySelectorAll('.pane-resizer').forEach((handle) => {
+  const cfg = PANE_RESIZE_CONFIG[handle.dataset.resize];
+  if (!cfg) return;
+
+  handle.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = parseFloat(getComputedStyle(document.documentElement).getPropertyValue(cfg.cssVar));
+    handle.classList.add('resizing');
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    function onMove(moveEvent) {
+      const delta = moveEvent.clientX - startX;
+      const signedDelta = cfg.grow === 'right' ? delta : -delta;
+      const newWidth = Math.min(cfg.max, Math.max(cfg.min, startWidth + signedDelta));
+      document.documentElement.style.setProperty(cfg.cssVar, `${newWidth}px`);
+    }
+    function onUp() {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      handle.classList.remove('resizing');
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      paneWidths[handle.dataset.resize] = parseFloat(getComputedStyle(document.documentElement).getPropertyValue(cfg.cssVar));
+      sessionStorage.setItem(PANE_WIDTHS_KEY, JSON.stringify(paneWidths));
+    }
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  });
+
+  // Double-click to reset that one divider back to its default width.
+  handle.addEventListener('dblclick', () => {
+    document.documentElement.style.setProperty(cfg.cssVar, `${cfg.default}px`);
+    delete paneWidths[handle.dataset.resize];
+    sessionStorage.setItem(PANE_WIDTHS_KEY, JSON.stringify(paneWidths));
+  });
+});
+
 // ---------- Minimal dot-path engine (mirrors lib/templateEngine.js — see local-docs/PLAN.md §5.3) ----------
 // Duplicated rather than imported: public/js is plain <script> (no bundler), lib/ is server-only.
 
@@ -407,13 +496,16 @@ function renderKeyValueRows(container, rows, { keyPlaceholder, valuePlaceholder 
   container.innerHTML = rows
     .map(
       (row, i) => `
-      <div class="row" data-row="${i}">
-        <input type="text" class="kv-key" placeholder="${keyPlaceholder}" value="${escapeHtml(row.key).replace(/"/g, '&quot;')}" size="20" />
-        <input type="text" class="kv-value" placeholder="${valuePlaceholder}" value="${escapeHtml(row.value).replace(/"/g, '&quot;')}" size="24" />
-        <button class="secondary" data-remove-row="${i}">x</button>
+      <div class="row kv-row" data-row="${i}">
+        <input type="text" class="kv-key" placeholder="${keyPlaceholder}" value="${escapeHtml(row.key).replace(/"/g, '&quot;')}" />
+        <input type="text" class="kv-value" placeholder="${valuePlaceholder}" value="${escapeHtml(row.value).replace(/"/g, '&quot;')}" />
+        <button class="icon-button danger" data-remove-row="${i}" title="Remove">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
       </div>`
     )
     .join('');
+  suppressHoverFlicker(container);
   container.querySelectorAll('[data-row]').forEach((rowEl, i) => {
     rowEl.querySelector('.kv-key').addEventListener('input', (e) => (rows[i].key = e.target.value));
     rowEl.querySelector('.kv-value').addEventListener('input', (e) => (rows[i].value = e.target.value));
@@ -516,7 +608,7 @@ function snapshotActiveTabUiState(tab) {
   if (tab.type === 'scenario') {
     saveTabUiState(tab.id, { activeRequestSubTab });
   } else if (tab.type === 'suiteDetail') {
-    saveTabUiState(tab.id, { filterText: document.getElementById('filter-input').value });
+    saveTabUiState(tab.id, { filterText: document.getElementById('filter-input').value, activeSettingsPanel });
   }
 }
 
@@ -581,9 +673,32 @@ function showActiveTabContent() {
   // sizing (independent scroll regions, see autotest.css) keeps working when it becomes visible.
   document.getElementById('scenario-tab-view').style.display = type === 'scenario' ? 'flex' : 'none';
   document.getElementById('suite-detail-tab-view').style.display = type === 'suiteDetail' ? 'flex' : 'none';
+  // Re-applies now that the tab container itself is actually visible — matters when 'settings' is
+  // already the restored active page on load (see renderSettingsPanelVisibility's auto-grow note).
+  if (type === 'suiteDetail') renderSettingsPanelVisibility();
   // 'history' and 'historyRun' are two different TAB types sharing the exact same DOM region (the
   // "run detail" level of it, for historyRun) — see loadTabContent below.
   document.getElementById('history-tab-view').style.display = type === 'history' || type === 'historyRun' ? 'flex' : 'none';
+
+  // scenario-history-panel is only ever populated by a *scenario* tab's own renderDetail() — it's
+  // never re-rendered (let alone hidden) just because the active tab changed, so without this it
+  // stays visibly showing the previously-open scenario's history while looking at an unrelated
+  // suite/history tab (see also the right-pane force-collapse below, which was masking this same
+  // stale-state bug rather than fixing it).
+  if (type !== 'scenario') document.getElementById('scenario-history-panel').style.display = 'none';
+
+  // The right pane only ever has something to show on the scenario tab (live run / scenario
+  // history) — on the suite-detail tab neither applies, so it's just dead space. Force it collapsed
+  // there for now (full pane-3 rework is a separate, later task), and hide the manual toggle button
+  // too — there's nothing behind it to unhide while on this tab.
+  const toggleButton = document.getElementById('toggle-right-pane');
+  if (type === 'suiteDetail') {
+    workbenchGrid.classList.add('right-collapsed');
+    toggleButton.style.display = 'none';
+  } else {
+    workbenchGrid.classList.remove('right-collapsed');
+    toggleButton.style.display = '';
+  }
 }
 
 async function loadTabContent(tab) {
@@ -593,11 +708,16 @@ async function loadTabContent(tab) {
     isCreatingNew = false;
     activeRequestSubTab = tabUiState[tab.id]?.activeRequestSubTab ?? 'body';
     renderDetail();
+    expandTreeToSuite(tab.suiteName);
+    renderTree();
   } else if (tab.type === 'suiteDetail') {
     await useSuite(tab.suiteName);
     const restoredFilter = tabUiState[tab.id]?.filterText ?? '';
     document.getElementById('filter-input').value = restoredFilter;
     currentFilter = parseFilter(restoredFilter);
+    activeSettingsPanel = tabUiState[tab.id]?.activeSettingsPanel ?? 'scenarios';
+    flowSelectedId = null;
+    expandedFlowSteps = new Set();
     renderSuiteDetailTab();
   } else if (tab.type === 'history') {
     await loadGlobalHistory();
@@ -618,6 +738,19 @@ const expandedTreeNodes = new Set(loadJsonFromSession(EXPANDED_NODES_KEY, []));
 
 function saveExpandedTreeNodes() {
   sessionStorage.setItem(EXPANDED_NODES_KEY, JSON.stringify([...expandedTreeNodes]));
+}
+
+// Expands every ancestor folder AND the suite node itself, so a scenario opened from anywhere other
+// than the tree (suite-detail's own list, a history row, a URL deep link, …) is actually visible —
+// not just correctly classed `.selected` once it is. Caller still needs to call renderTree() after.
+function expandTreeToSuite(suiteName) {
+  const parts = suiteName.split('/');
+  let pathSoFar = '';
+  for (const part of parts) {
+    pathSoFar = pathSoFar ? `${pathSoFar}/${part}` : part;
+    expandedTreeNodes.add(pathSoFar);
+  }
+  saveExpandedTreeNodes();
 }
 
 function buildSuiteTree(suites) {
@@ -817,10 +950,18 @@ document.getElementById('new-suite-button').addEventListener('click', async () =
 // ---------- Suite-detail tab: settings + shared assertions + scenario list/filter/Run ----------
 
 function renderSuiteDetailTab() {
-  document.getElementById('suite-detail-title').textContent = currentSuite.name || currentSuiteName.split('/').pop();
-  document.getElementById('suite-detail-path').textContent = currentSuiteName;
+  const title = currentSuite.name || currentSuiteName.split('/').pop();
+  document.getElementById('suite-detail-title').textContent = title;
+  // The path subtitle only adds information when it actually differs from the title above it (a
+  // nested suite's folder path, or a display name that's been edited away from the folder name) —
+  // showing the identical string twice was just noise.
+  const pathEl = document.getElementById('suite-detail-path');
+  pathEl.textContent = currentSuiteName;
+  pathEl.style.display = currentSuiteName === title ? 'none' : '';
 
+  document.getElementById('setting-name').value = currentSuite.name ?? '';
   document.getElementById('setting-description').value = currentSuite.description ?? '';
+  autoGrowTextarea(document.getElementById('setting-description'));
   document.getElementById('setting-baseurl').value = currentSuite.baseUrl ?? '';
   document.getElementById('setting-logfile').value = currentSuite.logFile ?? '';
   document.getElementById('setting-timeout').value = currentSuite.defaultTimeoutMs ?? '';
@@ -834,7 +975,73 @@ function renderSuiteDetailTab() {
   renderTemplatesList();
   renderSharedAssertions();
   renderScenarioList();
+  renderSettingsPanelVisibility();
+  renderSuiteRecentHistory();
 }
+
+// ---------- Middle-A: recent suite history (pinned to the bottom of the pane) ----------
+
+function recentHistoryRowHtml(suiteName, run) {
+  const counts = run.counts ?? {};
+  return `
+    <li data-suite="${escapeHtml(suiteName)}" data-file="${escapeHtml(run.fileName)}" title="Open this run">
+      <span class="recent-history-counts">
+        <span class="count-pass">${counts.pass ?? 0}</span>/<span class="count-fail">${counts.fail ?? 0}</span>/<span class="count-error">${counts.error ?? 0}</span>
+      </span>
+      <span class="recent-history-time">${formatRunTimestamp(run.startedAt)}</span>
+    </li>`;
+}
+
+async function renderSuiteRecentHistory() {
+  const suiteName = currentSuiteName;
+  const listEl = document.getElementById('suite-recent-history-list');
+  const emptyEl = document.getElementById('suite-recent-history-empty');
+  const { entries } = await api.getHistory({ suite: suiteName, limit: 5 });
+  if (currentSuiteName !== suiteName) return; // suite changed while this was in flight
+
+  if (entries.length === 0) {
+    listEl.innerHTML = '';
+    emptyEl.style.display = 'block';
+    return;
+  }
+  emptyEl.style.display = 'none';
+  listEl.innerHTML = entries.map((run) => recentHistoryRowHtml(suiteName, run)).join('');
+  listEl.querySelectorAll('[data-file]').forEach((row) => {
+    row.addEventListener('click', (e) => {
+      openItem(
+        { type: 'historyRun', suiteName: row.dataset.suite, runFile: row.dataset.file },
+        { newTab: e.metaKey || e.ctrlKey }
+      );
+    });
+  });
+}
+
+document.getElementById('suite-recent-history-view-all').addEventListener('click', (e) => {
+  historySuiteFilter = currentSuiteName;
+  openItem({ type: 'history' }, { newTab: e.metaKey || e.ctrlKey });
+});
+
+// ---------- Middle-A page nav: which single middle-B panel is visible ----------
+
+function renderSettingsPanelVisibility() {
+  document.querySelectorAll('#suite-page-nav .page-nav-item').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.settingsPanel === activeSettingsPanel);
+  });
+  document.querySelectorAll('.suite-detail-settings-col .panel').forEach((panel) => {
+    panel.style.display = panel.dataset.settingsPanel === activeSettingsPanel ? 'block' : 'none';
+  });
+  // A hidden (display:none) element always measures scrollHeight 0, so an auto-grow textarea sized
+  // while its panel (or an ancestor, e.g. the whole tab before showActiveTabContent runs) was hidden
+  // ends up stuck at 0 — recompute now that the settings panel is actually the one on screen.
+  if (activeSettingsPanel === 'settings') autoGrowTextarea(document.getElementById('setting-description'));
+}
+
+document.getElementById('suite-page-nav').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-settings-panel]');
+  if (!btn) return;
+  activeSettingsPanel = btn.dataset.settingsPanel;
+  renderSettingsPanelVisibility();
+});
 
 // ---------- Templates (suite-scoped, real files under templates/ — not part of currentSuite) ----------
 
@@ -849,13 +1056,16 @@ function renderTemplatesList() {
   container.innerHTML = templateNames
     .map(
       (name) => `
-      <div class="row" data-template="${escapeHtml(name)}">
+      <div class="row setting-list-row" data-template="${escapeHtml(name)}">
         <span class="tag">${escapeHtml(name)}</span>
-        <button class="secondary" data-edit-template="${escapeHtml(name)}">Edit</button>
-        <button class="danger" data-delete-template="${escapeHtml(name)}">Delete</button>
+        <div class="row">
+          <button class="secondary" data-edit-template="${escapeHtml(name)}">Edit</button>
+          <button class="danger" data-delete-template="${escapeHtml(name)}">Delete</button>
+        </div>
       </div>`
     )
     .join('');
+  suppressHoverFlicker(container);
   container.querySelectorAll('[data-edit-template]').forEach((btn) => {
     btn.addEventListener('click', () => openTemplateEditor(btn.dataset.editTemplate));
   });
@@ -875,19 +1085,16 @@ async function openTemplateEditor(name) {
     return;
   }
   editingTemplateName = name;
-  document.getElementById('template-editor-title').textContent = `Template: ${name}`;
+  document.getElementById('template-name-input').value = name.replace(/\.json$/, '');
   templateEditor.setValue(JSON.stringify(content, null, 2));
-  document.getElementById('template-editor').style.display = 'block';
-  workbenchGrid.classList.remove('right-collapsed');
-  workbenchGrid.classList.add('snippet-expanded'); // reuses the shared-assertion editor's "widen the right pane" treatment
+  templateEditorOverlay.style.display = 'flex';
   templateEditor.refresh();
   templateEditor.focus();
 }
 
 function closeTemplateEditor() {
   editingTemplateName = null;
-  document.getElementById('template-editor').style.display = 'none';
-  workbenchGrid.classList.remove('snippet-expanded');
+  templateEditorOverlay.style.display = 'none';
 }
 
 document.getElementById('template-cancel').addEventListener('click', closeTemplateEditor);
@@ -905,10 +1112,35 @@ document.getElementById('template-save').addEventListener('click', async () => {
     errorEl.textContent = 'Template body must be a JSON object.';
     return;
   }
+
+  const rawName = document.getElementById('template-name-input').value.trim();
+  if (!rawName) {
+    errorEl.textContent = 'Name is required.';
+    return;
+  }
+  if (!/^[a-zA-Z0-9_-]+$/.test(rawName)) {
+    errorEl.textContent = 'Only letters, numbers, dashes, and underscores are allowed.';
+    return;
+  }
+  const newFileName = `${rawName}.json`;
+  const renaming = newFileName !== editingTemplateName;
+  if (renaming && templateNames.includes(newFileName)) {
+    errorEl.textContent = `"${newFileName}" already exists.`;
+    return;
+  }
+
   try {
+    if (renaming) {
+      await api.renameTemplate(currentSuiteName, editingTemplateName, rawName);
+      templateNames = [...templateNames.filter((t) => t !== editingTemplateName), newFileName].sort();
+      const cached = suiteDataCache[currentSuiteName];
+      if (cached) cached.templateNames = templateNames;
+      editingTemplateName = newFileName;
+    }
     await api.saveTemplate(currentSuiteName, editingTemplateName, content);
     errorEl.textContent = '';
     setStatus(`Saved template "${editingTemplateName}".`);
+    renderTemplatesList();
     closeTemplateEditor();
   } catch (err) {
     errorEl.textContent = err.body?.error ?? err.message;
@@ -967,13 +1199,16 @@ function renderSharedAssertions() {
   container.innerHTML = names
     .map(
       (name) => `
-      <div class="row" data-shared="${escapeHtml(name)}">
+      <div class="row setting-list-row" data-shared="${escapeHtml(name)}">
         <span class="tag">${escapeHtml(name)}</span>
-        <button class="secondary" data-edit-shared="${escapeHtml(name)}">Edit code</button>
-        <button class="danger" data-delete-shared="${escapeHtml(name)}">Delete</button>
+        <div class="row">
+          <button class="secondary" data-edit-shared="${escapeHtml(name)}">Edit code</button>
+          <button class="danger" data-delete-shared="${escapeHtml(name)}">Delete</button>
+        </div>
       </div>`
     )
     .join('');
+  suppressHoverFlicker(container);
   container.querySelectorAll('[data-edit-shared]').forEach((btn) => {
     btn.addEventListener('click', () => openSnippetEditor(btn.dataset.editShared));
   });
@@ -1028,18 +1263,35 @@ document.getElementById('add-header-row').addEventListener('click', () => {
 });
 
 document.getElementById('save-settings-button').addEventListener('click', async () => {
+  const name = document.getElementById('setting-name').value.trim();
+  if (!name) {
+    setStatus('Name is required.', true);
+    return;
+  }
   const backup = structuredClone(currentSuite);
+  currentSuite.name = name;
   currentSuite.description = document.getElementById('setting-description').value;
   currentSuite.baseUrl = document.getElementById('setting-baseurl').value;
   currentSuite.logFile = document.getElementById('setting-logfile').value;
   const timeout = Number(document.getElementById('setting-timeout').value);
   currentSuite.defaultTimeoutMs = timeout > 0 ? timeout : undefined;
-  currentSuite.headers = rowsToHeaders(suiteHeaderRows);
   try {
     await persist();
     setStatus('Suite settings saved.');
-    document.getElementById('suite-detail-title').textContent = currentSuite.name;
+    renderSuiteDetailTab(); // title/path header may have changed
     renderTree(); // displayName may have changed
+  } catch (err) {
+    currentSuite = backup;
+    setStatus(`Failed to save: ${err.body?.errors ? err.body.errors.join('; ') : err.message}`, true);
+  }
+});
+
+document.getElementById('save-headers-button').addEventListener('click', async () => {
+  const backup = structuredClone(currentSuite);
+  currentSuite.headers = rowsToHeaders(suiteHeaderRows);
+  try {
+    await persist();
+    setStatus('Headers saved.');
   } catch (err) {
     currentSuite = backup;
     setStatus(`Failed to save: ${err.message}`, true);
@@ -1048,7 +1300,12 @@ document.getElementById('save-settings-button').addEventListener('click', async 
 
 // Resets this suite's session-only view state (live run status dots for it, the current filter)
 // back to a blank slate — does not touch its scenarios or its persisted Suite history.
-document.getElementById('clear-suite-state-button').addEventListener('click', () => {
+document.getElementById('clear-suite-state-button').addEventListener('click', async () => {
+  const ok = await confirmDialog(
+    `Clear session state for "${currentSuiteName}"? This resets the selected scenario, filter, and live run status dots. Suite history is not affected.`,
+    'Clear'
+  );
+  if (!ok) return;
   delete resultsBySuite[currentSuiteName];
   snapshotResultsCache();
   document.getElementById('filter-input').value = '';
@@ -1056,6 +1313,28 @@ document.getElementById('clear-suite-state-button').addEventListener('click', ()
   renderScenarioList();
   renderTree();
   setStatus(`Cleared session state for "${currentSuiteName}" — Suite history is untouched.`);
+});
+
+// Permanently deletes every saved run for this suite — unlike Clear session state, this touches
+// real persisted data (history/<suite>/*.json), so it gets its own, more explicit confirmation.
+document.getElementById('clear-suite-history-button').addEventListener('click', async () => {
+  const suiteName = currentSuiteName;
+  const ok = await confirmDialog(
+    `Permanently delete every saved run for "${suiteName}"? This cannot be undone. Scenarios, templates, and settings are not affected.`,
+    'Delete history'
+  );
+  if (!ok) return;
+  try {
+    await api.deleteSuiteHistory(suiteName);
+    delete scenarioHistoryCache[suiteName];
+    if (currentSuiteName === suiteName) {
+      renderScenarioList();
+      renderSuiteRecentHistory();
+    }
+    setStatus(`Deleted all history for "${suiteName}".`);
+  } catch (err) {
+    setStatus(`Failed to delete history: ${err.message}`, true);
+  }
 });
 
 // A scenario with no assertionCode is valid (lib/schema.js allows it) — it only fires its request,
@@ -1069,6 +1348,169 @@ function isSetupScenario(scenario) {
   return getScenarioSteps(scenario).every((step) => !step.expect?.assertionCode?.trim());
 }
 
+// Each logContains/logNotContains string is its own independent pass/fail check; assertionCode is
+// one function body (however many assert() calls it makes inside, we can't see in from here — it
+// counts as 1).
+function stepAssertCount(step) {
+  const expect = step.expect ?? {};
+  return (expect.logContains?.length ?? 0) + (expect.logNotContains?.length ?? 0) + (expect.assertionCode?.trim() ? 1 : 0);
+}
+
+function scenarioAssertCount(scenario) {
+  return getScenarioSteps(scenario).reduce((sum, step) => sum + stepAssertCount(step), 0);
+}
+
+// Tier 0 = no dependsOn; tier N = 1 + the deepest tier among its own dependencies. Purely a display
+// grouping — run order within a tier isn't guaranteed, only that everything in tier N-1 (its
+// dependency's dependency's ...) comes before it.
+function computeScenarioTiers(scenarios) {
+  const byId = new Map(scenarios.map((s) => [s.id, s]));
+  const tiers = new Map();
+  function tierOf(id, stack) {
+    if (tiers.has(id)) return tiers.get(id);
+    if (stack.has(id)) return 0; // dependency cycle — rejected at save time, defend anyway
+    const deps = byId.get(id)?.dependsOn ?? [];
+    if (deps.length === 0) {
+      tiers.set(id, 0);
+      return 0;
+    }
+    stack.add(id);
+    const tier = 1 + Math.max(...deps.map((depId) => (byId.has(depId) ? tierOf(depId, stack) : 0)));
+    stack.delete(id);
+    tiers.set(id, tier);
+    return tier;
+  }
+  for (const s of scenarios) tierOf(s.id, new Set());
+  return tiers;
+}
+
+// Fetches history for any of `scenarios` not yet cached for `suiteName`. Returns whether it fetched
+// anything new, so the caller can re-render once (not on every render — most calls hit an already-
+// warm cache and no-op here).
+async function ensureScenarioHistoryLoaded(suiteName, scenarios) {
+  const cache = (scenarioHistoryCache[suiteName] ??= {});
+  const missing = scenarios.filter((s) => !cache[s.id]);
+  if (missing.length === 0) return false;
+  const results = await Promise.all(missing.map((s) => api.getScenarioHistory(suiteName, s.id).catch(() => [])));
+  missing.forEach((s, i) => (cache[s.id] = results[i]));
+  return true;
+}
+
+function historySparklineHtml(suiteName, scenarioId) {
+  const history = scenarioHistoryCache[suiteName]?.[scenarioId];
+  if (!history) return '<span class="history-sparkline"><span class="status-dot pending"></span></span>';
+  if (history.length === 0) return '<span class="history-sparkline hint" title="No past runs yet">–</span>';
+  const shown = history.slice(0, 5).reverse(); // oldest→newest, left→right
+  return `<span class="history-sparkline">${shown
+    .map(
+      (h) =>
+        `<span class="status-dot ${h.status}" title="${escapeHtml(formatRunTimestamp(h.startedAt))} — ${h.status}"></span>`
+    )
+    .join('')}</span>`;
+}
+
+const FLOW_ARROW_ICON =
+  '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>';
+
+// The first step's method+path, as a compact "what does this actually hit" summary — a multi-step
+// scenario's chainBadge (×N) already signals there's more beyond this first request.
+function scenarioRequestSummary(scenario) {
+  const request = getScenarioSteps(scenario)[0]?.request;
+  if (!request) return '';
+  return `${request.method ?? ''} ${request.path ?? ''}`.trim();
+}
+
+function assertBadgeHtml(count) {
+  if (count === 0) return '';
+  return `<span class="mini-badge" title="${count} check${count === 1 ? '' : 's'}">✓${count}</span>`;
+}
+
+// One step's own sub-row — no flow/history cells (those are scenario-level, not per-step), indented
+// label instead of an id, its own request summary and assert count. Rendered only while that
+// scenario's step-toggle is expanded (see expandedFlowSteps).
+function scenarioStepRowHtml(scenario, step, stepIndex, extraClasses) {
+  const request = step.request;
+  const summary = request ? `${request.method ?? ''} ${request.path ?? ''}`.trim() : '';
+  const label = step.name?.trim() || `Step ${stepIndex + 1}`;
+  return `
+    <tr class="flow-row flow-step-row${extraClasses}" data-id="${escapeHtml(scenario.id)}">
+      <td class="flow-col-flow"></td>
+      <td class="flow-col-history"></td>
+      <td class="flow-col-id"><span class="flow-step-label">↳ ${escapeHtml(label)}</span></td>
+      <td class="flow-col-request"><code>${escapeHtml(summary)}</code></td>
+      <td>${assertBadgeHtml(stepAssertCount(step))}</td>
+      <td class="flow-col-actions"></td>
+    </tr>`;
+}
+
+function scenarioFlowRowHtml(suiteName, scenario, index, { relatedUpstream, relatedDownstream, tierStart }) {
+  const s = scenario;
+  const openClass = tabId({ type: 'scenario', suiteName, scenarioId: s.id }) === activeTabId ? ' flow-open' : '';
+  const skippedClass = s.skip ? ' skipped-scenario' : '';
+  const tierStartClass = tierStart ? ' flow-tier-start' : '';
+  let relationClass = '';
+  if (s.id === flowSelectedId) relationClass = ' flow-selected';
+  else if (relatedUpstream.has(s.id)) relationClass = ' flow-related-upstream';
+  else if (relatedDownstream.has(s.id)) relationClass = ' flow-related-downstream';
+  const setupIcon = isSetupScenario(s) ? '<span title="setup scenario — no checks configured">⚙</span>' : '';
+  const stepCount = Array.isArray(s.steps) ? s.steps.length : 0;
+  const expanded = expandedFlowSteps.has(s.id);
+  const chainBadge =
+    stepCount > 1
+      ? `<button class="mini-badge mini-badge-toggle" data-toggle-steps="${escapeHtml(s.id)}" title="${expanded ? 'Hide' : 'Show'} all ${stepCount} steps">×${stepCount} ${expanded ? '▾' : '▸'}</button>`
+      : '';
+  const skipBadge = s.skip ? '<span class="mini-badge" title="skipped — will not run">skip</span>' : '';
+  const assertBadge = assertBadgeHtml(scenarioAssertCount(s));
+  const hasDeps = s.dependsOn?.length > 0;
+  // The arrow glyph is the at-a-glance "this runs after something" cue; the text line beneath still
+  // spells out exactly what, with each name jumping selection to that scenario when clicked.
+  const flowIcon = hasDeps ? `<span class="flow-arrow" title="Depends on ${escapeHtml(s.dependsOn.join(', '))}">${FLOW_ARROW_ICON}</span>` : '';
+  const depsLine = hasDeps
+    ? `<div class="flow-row-deps">${FLOW_ARROW_ICON} depends on ${s.dependsOn
+        .map((depId) => `<a class="tag-jump" data-select-scenario="${escapeHtml(depId)}">${escapeHtml(depId)}</a>`)
+        .join(', ')}</div>`
+    : '';
+  // A multi-step scenario's assert count lives on its steps (visible once expanded, or implied by
+  // ×N while collapsed) — repeating a combined total up here too would just be redundant.
+  const inlineAssertBadge = stepCount > 1 || !assertBadge ? '' : `<div class="flow-assert-inline">${assertBadge}</div>`;
+  const stateClasses = `${openClass}${relationClass}${skippedClass}${tierStartClass}`;
+  const mainRow = `
+    <tr class="flow-row${stateClasses}" data-id="${escapeHtml(s.id)}">
+      <td class="flow-col-flow">${flowIcon}</td>
+      <td class="flow-col-history">${historySparklineHtml(suiteName, s.id)}</td>
+      <td class="flow-col-id">
+        <span class="scenario-id">${escapeHtml(s.id)}</span>
+        <div class="flow-id-badges">${setupIcon}${chainBadge}${skipBadge}</div>
+      </td>
+      <td class="flow-col-request"><code>${escapeHtml(scenarioRequestSummary(s))}</code></td>
+      <td>
+        ${inlineAssertBadge}
+        <div class="scenario-desc">${escapeHtml(s.description ?? '')}</div>
+        ${depsLine}
+      </td>
+      <td class="flow-col-actions">
+        <button class="icon-button secondary" data-open-scenario="${escapeHtml(s.id)}" title="Open ${escapeHtml(s.id)}">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M8 7h9v9"/></svg>
+        </button>
+        <button class="icon-button danger" data-delete-scenario-index="${index}" title="Delete ${escapeHtml(s.id)}">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2m3 0v13a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V7h12Z"/></svg>
+        </button>
+      </td>
+    </tr>`;
+  const stepRows =
+    stepCount > 1 && expanded
+      ? getScenarioSteps(s)
+          .map((step, i) => scenarioStepRowHtml(s, step, i, skippedClass))
+          .join('')
+      : '';
+  return `${mainRow}${stepRows}`;
+}
+
+// Middle A: a flow viewer, not a plain scenario list — rows are grouped into dependency tiers
+// (see computeScenarioTiers) instead of authored order, clicking a row selects it (highlighting its
+// direct dependencies/dependents) rather than navigating anywhere, and each row carries its own
+// explicit Open/Delete buttons plus a small run-history sparkline. Opening a scenario is exclusively
+// the small Open button now — see also the tree's own click-to-open, which is unaffected.
 function renderScenarioList() {
   if (!currentSuite || currentSuite.scenarios.length === 0) {
     scenarioList.innerHTML = '';
@@ -1087,33 +1529,87 @@ function renderScenarioList() {
   emptyState.style.display = 'none';
 
   const suiteName = currentSuiteName;
-  scenarioList.innerHTML = visible
-    .map((s) => {
-      const status = scenarioStatus(suiteName, s.id);
-      const selected = tabId({ type: 'scenario', suiteName, scenarioId: s.id }) === activeTabId ? ' selected' : '';
-      const skippedClass = s.skip ? ' skipped-scenario' : '';
-      const setupIcon = isSetupScenario(s) ? '<span title="setup scenario — no checks configured">⚙</span>' : '';
-      const stepCount = Array.isArray(s.steps) ? s.steps.length : 0;
-      const chainBadge = stepCount > 1 ? `<span class="mini-badge" title="${stepCount} steps">×${stepCount}</span>` : '';
-      const depCount = s.dependsOn?.length ?? 0;
-      const depBadge =
-        depCount > 0 ? `<span class="mini-badge" title="depends on ${escapeHtml(s.dependsOn.join(', '))}">⤷${depCount}</span>` : '';
-      return `
-      <li class="scenario-row${selected}${skippedClass}" data-id="${escapeHtml(s.id)}">
-        <span class="status-dot ${status}"></span>
-        <span class="scenario-id">${escapeHtml(s.id)}</span>
-        ${setupIcon}${chainBadge}${depBadge}
-        <span class="scenario-desc">${escapeHtml(s.description ?? '')}</span>
-      </li>`;
-    })
-    .join('');
+  const indexById = new Map(currentSuite.scenarios.map((s, i) => [s.id, i]));
+  const tiers = computeScenarioTiers(currentSuite.scenarios);
 
-  scenarioList.querySelectorAll('[data-id]').forEach((row) => {
-    row.addEventListener('click', (e) => {
-      openItem({ type: 'scenario', suiteName, scenarioId: row.dataset.id }, { newTab: e.metaKey || e.ctrlKey });
+  const relatedUpstream = new Set();
+  const relatedDownstream = new Set();
+  if (flowSelectedId) {
+    const selected = currentSuite.scenarios.find((s) => s.id === flowSelectedId);
+    for (const depId of selected?.dependsOn ?? []) relatedUpstream.add(depId);
+    for (const s of currentSuite.scenarios) {
+      if (s.dependsOn?.includes(flowSelectedId)) relatedDownstream.add(s.id);
+    }
+  }
+
+  const groups = new Map(); // tier -> scenario[], preserving authored order within a tier
+  for (const s of visible) {
+    const t = tiers.get(s.id) ?? 0;
+    if (!groups.has(t)) groups.set(t, []);
+    groups.get(t).push(s);
+  }
+  const sortedTiers = [...groups.keys()].sort((a, b) => a - b);
+
+  // No text "Tier N" banner rows — a run-order group boundary shows as a divider (see .flow-tier-start
+  // in autotest.css) above the first row of each tier after the first, and each dependent scenario's
+  // own arrow glyph/deps line (see scenarioFlowRowHtml) carries the actual dependency info.
+  scenarioList.innerHTML = sortedTiers
+    .map((t, tierIndex) =>
+      groups
+        .get(t)
+        .map((s, i) =>
+          scenarioFlowRowHtml(suiteName, s, indexById.get(s.id), {
+            relatedUpstream,
+            relatedDownstream,
+            tierStart: tierIndex > 0 && i === 0,
+          })
+        )
+        .join('')
+    )
+    .join('');
+  suppressHoverFlicker(scenarioList);
+
+  scenarioList.querySelectorAll('[data-open-scenario]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openItem({ type: 'scenario', suiteName, scenarioId: btn.dataset.openScenario }, { newTab: e.metaKey || e.ctrlKey });
     });
   });
+  scenarioList.querySelectorAll('[data-delete-scenario-index]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      deleteScenario(Number(btn.dataset.deleteScenarioIndex));
+    });
+  });
+  scenarioList.querySelectorAll('[data-select-scenario]').forEach((link) => {
+    link.addEventListener('click', (e) => {
+      e.stopPropagation();
+      flowSelectedId = link.dataset.selectScenario;
+      renderScenarioList();
+      scenarioList.querySelector(`.flow-row[data-id="${CSS.escape(flowSelectedId)}"]`)?.scrollIntoView({ block: 'nearest' });
+    });
+  });
+  scenarioList.querySelectorAll('[data-toggle-steps]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const id = btn.dataset.toggleSteps;
+      if (expandedFlowSteps.has(id)) expandedFlowSteps.delete(id);
+      else expandedFlowSteps.add(id);
+      renderScenarioList();
+    });
+  });
+  scenarioList.querySelectorAll('.flow-row').forEach((row) => {
+    row.addEventListener('click', () => {
+      flowSelectedId = flowSelectedId === row.dataset.id ? null : row.dataset.id;
+      renderScenarioList();
+    });
+  });
+
   if (suiteDataCache[suiteName]) renderTree(); // keep tree status dots for this suite in sync too
+
+  ensureScenarioHistoryLoaded(suiteName, visible).then((loadedNew) => {
+    if (loadedNew && currentSuiteName === suiteName) renderScenarioList();
+  });
 }
 
 document.getElementById('add-scenario-button').addEventListener('click', () => {
@@ -1405,6 +1901,13 @@ document.getElementById('run-button').addEventListener('click', async () => {
       document.getElementById('live-run-summary').textContent = `done — ${passed}/${targets.length} passed`;
       runButton.disabled = false;
       inFlightSuiteName = null;
+      // This run just wrote a new history entry for every target scenario — drop the cached
+      // sparkline data so the next render re-fetches and picks it up.
+      delete scenarioHistoryCache[runSuiteName];
+      if (currentSuiteName === runSuiteName) {
+        renderScenarioList();
+        renderSuiteRecentHistory();
+      }
     } else if (event.type === 'run:error') {
       setStatus(`run failed: ${event.error}`, true);
       document.getElementById('live-run-summary').textContent = 'run failed';
@@ -2255,30 +2758,45 @@ let editingSnippetName = null;
 
 function openSnippetEditor(name) {
   editingSnippetName = name;
-  document.getElementById('snippet-editor-title').textContent = `Shared assertion: ${name}`;
+  document.getElementById('snippet-name-input').value = name;
   snippetCodeEditor.setValue(currentSuite.sharedAssertions[name] ?? "assert(response.status).toBe(200);");
   document.getElementById('snippet-error').textContent = '';
-  snippetEditor.style.display = 'block';
-  workbenchGrid.classList.remove('right-collapsed');
-  workbenchGrid.classList.add('snippet-expanded');
+  snippetEditorOverlay.style.display = 'flex';
   snippetCodeEditor.refresh();
   snippetCodeEditor.focus();
 }
 
 function closeSnippetEditor() {
-  snippetEditor.style.display = 'none';
-  workbenchGrid.classList.remove('snippet-expanded');
+  snippetEditorOverlay.style.display = 'none';
 }
 
 document.getElementById('snippet-cancel').addEventListener('click', closeSnippetEditor);
 
 document.getElementById('snippet-save').addEventListener('click', async () => {
   const errorEl = document.getElementById('snippet-error');
+
+  const newName = document.getElementById('snippet-name-input').value.trim();
+  if (!newName) {
+    errorEl.textContent = 'Name is required.';
+    return;
+  }
+  if (!/^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(newName)) {
+    errorEl.textContent = `"${newName}" isn't a valid name.`;
+    return;
+  }
+  const renaming = newName !== editingSnippetName;
+  if (renaming && currentSuite.sharedAssertions?.[newName] !== undefined) {
+    errorEl.textContent = `"${newName}" already exists.`;
+    return;
+  }
+
   const backup = structuredClone(currentSuite);
-  currentSuite.sharedAssertions[editingSnippetName] = snippetCodeEditor.getValue();
+  if (renaming) delete currentSuite.sharedAssertions[editingSnippetName];
+  currentSuite.sharedAssertions[newName] = snippetCodeEditor.getValue();
   try {
     await persist();
     errorEl.textContent = '';
+    editingSnippetName = newName;
     closeSnippetEditor();
     renderSharedAssertions();
   } catch (err) {

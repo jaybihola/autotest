@@ -3,7 +3,7 @@ import path from 'node:path';
 import { loadSuite, suiteJsonPath, templatesDirFor, saveSuiteBundle, listSuiteNames } from '../lib/suiteStore.js';
 import { validateSuite } from '../lib/schema.js';
 import { runSuite } from '../lib/runEngine.js';
-import { saveRun, listHistory, loadRun, listRunsForSuite } from '../lib/historyStore.js';
+import { saveRun, listHistory, loadRun, listRunsForSuite, deleteSuiteHistory } from '../lib/historyStore.js';
 import { createRun, recordEvent, finishRun, failRun, getRun } from './runRegistry.js';
 import { streamRun } from './sse.js';
 
@@ -32,6 +32,15 @@ function safeName(name) {
 function safeFileName(name) {
   if (typeof name !== 'string' || !SAFE_FILENAME.test(name)) {
     throw new Error(`invalid file name: "${name}"`);
+  }
+  return name;
+}
+
+const SAFE_BASE_NAME = /^[a-zA-Z0-9_-]+$/;
+
+function safeBaseName(name) {
+  if (typeof name !== 'string' || !SAFE_BASE_NAME.test(name)) {
+    throw new Error(`invalid name: "${name}"`);
   }
   return name;
 }
@@ -177,6 +186,33 @@ function createRoutes({ suitesDir, historyRoot }) {
       return sendJson(res, 200, { ok: true });
     }
 
+    // POST /api/suites/:suite/templates/:template/rename — body { newName } (bare name, no
+    // ".json" — matches what the "+ add template" prompt already collects). A real fs.renameSync
+    // rather than a client-side write-new+delete-old, so there's no window where both or neither
+    // file exists if a request fails partway through.
+    if (
+      req.method === 'POST' &&
+      parts.length === 6 &&
+      parts[0] === 'api' &&
+      parts[1] === 'suites' &&
+      parts[3] === 'templates' &&
+      parts[5] === 'rename'
+    ) {
+      const suiteName = safeName(parts[2]);
+      const fileName = safeFileName(parts[4]);
+      const body = (await readJsonBody(req)) ?? {};
+      const newFileName = `${safeBaseName(body.newName)}.json`;
+      const dir = templatesDirFor(suitesDir, suiteName);
+      const oldPath = path.join(dir, fileName);
+      const newPath = path.join(dir, newFileName);
+      if (!fs.existsSync(oldPath)) return sendJson(res, 404, { error: `template "${fileName}" not found` });
+      if (newFileName !== fileName && fs.existsSync(newPath)) {
+        return sendJson(res, 409, { error: `"${newFileName}" already exists` });
+      }
+      fs.renameSync(oldPath, newPath);
+      return sendJson(res, 200, { name: newFileName });
+    }
+
     // POST /api/runs — body { suite, filter? }. Starts the run in the background, returns { runId }
     // immediately; progress + result are retrieved via the SSE stream below.
     if (req.method === 'POST' && pathname === '/api/runs') {
@@ -268,6 +304,14 @@ function createRoutes({ suitesDir, historyRoot }) {
         })
         .filter(Boolean);
       return sendJson(res, 200, history);
+    }
+
+    // DELETE /api/suites/:suite/history — removes every saved run for this suite (does not touch
+    // the suite's scenarios/templates/etc., only its run history).
+    if (req.method === 'DELETE' && parts.length === 4 && parts[0] === 'api' && parts[1] === 'suites' && parts[3] === 'history') {
+      const suiteName = safeName(parts[2]);
+      deleteSuiteHistory(historyRoot, suiteName);
+      return sendJson(res, 200, { ok: true });
     }
 
     return sendJson(res, 404, { error: `no route for ${req.method} ${pathname}` });

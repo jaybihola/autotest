@@ -42,6 +42,8 @@
       </div>
     </aside>
 
+    <div class="pane-resizer" data-resize="tree" title="Drag to resize"></div>
+
     <!-- Center pane: virtual tab strip + whichever tab is active -->
     <main class="pane pane-detail">
       <div class="tab-content" id="tab-content">
@@ -209,77 +211,151 @@ await assert.logContainsAny(['A', 'B']);</code></pre>
 
           <div class="suite-detail-split">
             <div class="suite-detail-scenarios-col">
-              <div class="pane-header-row">
-                <input type="text" id="filter-input" placeholder="filter, e.g. AV-* (also sets Run scope)" />
-                <button id="run-button" title="Run matching scenarios">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" style="vertical-align:middle;"><path d="M8 5v14l11-7z"/></svg>
-                </button>
+              <button id="run-button" class="pane-add-button" title="Run matching scenarios (scope set by the filter box on the Scenarios page)">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" style="vertical-align:middle; margin-right:6px;"><path d="M8 5v14l11-7z"/></svg>Run
+              </button>
+
+              <div class="col-stack">
+                <button class="secondary" id="clear-suite-state-button" title="Resets selected scenario, filter, and live run statuses for this suite. Suite history is not affected.">Clear session</button>
+                <button class="danger" id="clear-suite-history-button" title="Permanently deletes every saved run for this suite. Scenarios/templates/settings are not affected.">Clear history</button>
               </div>
-              <button id="add-scenario-button" class="secondary pane-add-button">+ Add scenario</button>
-              <button id="import-csv-button" class="secondary pane-add-button" title="Scaffold scenarios from a CSV (id, name, description, url, method, asserts columns) — everything else is left for you to fill in by hand">Import CSV…</button>
-              <ul id="scenario-list"></ul>
-              <div id="empty-state" class="empty-state" style="display:none;">
-                <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z"/></svg>
-                No scenarios yet — add one above.
+
+              <!-- Which single panel shows in middle B — a vertical list of "pages" rather than a
+                   horizontal tab strip, since middle A's whole job now is navigating middle B. -->
+              <ul class="page-nav" id="suite-page-nav">
+                <li><button class="page-nav-item active" data-settings-panel="scenarios">Scenarios</button></li>
+                <li><button class="page-nav-item" data-settings-panel="settings">Suite settings</button></li>
+                <li><button class="page-nav-item" data-settings-panel="headers">Headers</button></li>
+                <li><button class="page-nav-item" data-settings-panel="templates">Templates</button></li>
+                <li><button class="page-nav-item" data-settings-panel="shared">Shared assertions</button></li>
+              </ul>
+
+              <!-- Pinned to the bottom of middle A (see .recent-history's margin-top:auto) — a quick
+                   look at how this suite has been doing lately, one click from the full History tab
+                   pre-filtered to it. -->
+              <div class="recent-history" id="suite-recent-history">
+                <button class="recent-history-header" id="suite-recent-history-view-all" title="Open History, filtered to this suite">
+                  <strong>Recent history</strong>
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>
+                </button>
+                <ul id="suite-recent-history-list"></ul>
+                <p class="hint" id="suite-recent-history-empty" style="display:none; margin:6px 2px 0;">No runs yet.</p>
               </div>
             </div>
 
+            <div class="pane-resizer" data-resize="flow" title="Drag to resize"></div>
+
             <div class="suite-detail-settings-col">
-              <div class="panel">
+              <div class="panel" data-settings-panel="scenarios">
+                <h2 style="margin-top:0;">Scenarios</h2>
+                <div class="row" style="margin-bottom:12px;">
+                  <input type="text" id="filter-input" placeholder="filter, e.g. AV-* (also sets Run scope)" style="flex:1 1 240px;" />
+                  <button id="add-scenario-button" class="secondary">+ Add scenario</button>
+                  <button id="import-csv-button" class="secondary" title="Scaffold scenarios from a CSV (id, name, description, url, method, asserts columns) — everything else is left for you to fill in by hand">Import CSV…</button>
+                </div>
+                <div class="flow-table-scroll">
+                  <table class="flow-table">
+                    <thead>
+                      <tr>
+                        <th class="flow-col-flow" title="Depends on an earlier scenario"></th>
+                        <th class="flow-col-history" title="Last 5 runs, oldest → newest">History</th>
+                        <th class="flow-col-id">ID</th>
+                        <th class="flow-col-request">Request</th>
+                        <th>Description</th>
+                        <th class="flow-col-actions"></th>
+                      </tr>
+                    </thead>
+                    <tbody id="scenario-list"></tbody>
+                  </table>
+                </div>
+                <div id="empty-state" class="empty-state" style="display:none;">
+                  <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z"/></svg>
+                  No scenarios yet — add one above.
+                </div>
+              </div>
+
+              <div class="panel" data-settings-panel="settings">
                 <h2 style="margin-top:0;">Suite settings</h2>
                 <div class="field-list">
-                  <label>Description<input type="text" id="setting-description" /></label>
+                  <label>Name<input type="text" id="setting-name" /></label>
+                  <label>Description<textarea id="setting-description" rows="2" class="auto-grow"></textarea></label>
                   <label>Base URL<input type="text" id="setting-baseurl" placeholder="http://localhost:5000" /></label>
                   <label>Log file<input type="text" id="setting-logfile" placeholder="/path/to/console-output.log" /></label>
                   <label>Default timeout (ms)<input type="number" id="setting-timeout" /></label>
-                  <label>Default headers (sent with every request — e.g. Authorization)
-                    <div id="setting-headers"></div>
-                    <button type="button" id="add-header-row" class="secondary" style="align-self:flex-start;">+ add header</button>
-                  </label>
-                  <label>
-                    <span>Templates (shared request-body JSON — scenarios reference one via <code>request.template</code> and override just the fields that vary)</span>
-                    <div id="templates-list"></div>
-                    <button type="button" id="add-template-button" class="secondary" style="align-self:flex-start;">+ add template</button>
-                  </label>
-
-                  <div id="template-editor" style="display:none;">
-                    <div class="row" style="justify-content:space-between;">
-                      <strong id="template-editor-title">Template</strong>
-                      <div class="row">
-                        <button class="secondary" id="template-cancel">Cancel</button>
-                        <button id="template-save">Save</button>
-                      </div>
-                    </div>
-                    <p class="hint" style="margin:6px 0;">Plain JSON request body.</p>
-                    <textarea id="template-editor-body"></textarea>
-                    <div id="template-error" style="color:var(--fail); margin-top:8px; white-space:pre-wrap;"></div>
-                  </div>
-
-                  <label>
-                    <span>Shared assertions (reusable functions — call as <code>shared.&lt;name&gt;(request, response, matchedLogLines)</code> from any scenario's assertion code)</span>
-                    <div id="shared-assertions-list"></div>
-                    <button type="button" id="add-shared-assertion-button" class="secondary" style="align-self:flex-start;">+ add shared assertion</button>
-                  </label>
-
-                  <div id="snippet-editor" style="display:none;">
-                    <div class="row" style="justify-content:space-between;">
-                      <strong id="snippet-editor-title">Shared assertion</strong>
-                      <div class="row">
-                        <button class="secondary" id="snippet-cancel">Cancel</button>
-                        <button id="snippet-save">Save</button>
-                      </div>
-                    </div>
-                    <p class="hint" style="margin:6px 0;">Function body run with (request, response, matchedLogLines) in scope; return true/false.</p>
-                    <textarea id="snippet-code"></textarea>
-                    <div id="snippet-error" style="color:var(--fail); margin-top:8px; white-space:pre-wrap;"></div>
-                  </div>
                 </div>
-                <div class="row" style="margin-top:10px;">
+                <div class="row" style="margin-top:14px;">
                   <button id="save-settings-button">Save suite settings</button>
-                  <button class="secondary" id="clear-suite-state-button" title="Resets selected scenario, filter, and live run statuses for this suite. Suite history is not affected.">Clear session state</button>
                 </div>
               </div>
+
+              <div class="panel" data-settings-panel="headers">
+                <h2 style="margin-top:0;">Headers</h2>
+                <p class="hint" style="margin:0 0 10px;">Sent with every request in this suite (e.g. Authorization) — a scenario's own <code>request.headers</code> can still override any of these per-request.</p>
+                <div id="setting-headers"></div>
+                <button type="button" id="add-header-row" class="secondary">+ add header</button>
+                <div class="row" style="margin-top:14px;">
+                  <button id="save-headers-button">Save headers</button>
+                </div>
+              </div>
+
+              <div class="panel" data-settings-panel="templates">
+                <h2 style="margin-top:0;">Templates</h2>
+                <p class="hint" style="margin:0 0 10px;">Shared request-body JSON — scenarios reference one via <code>request.template</code> and override just the fields that vary.</p>
+                <div id="templates-list"></div>
+                <button type="button" id="add-template-button" class="secondary pane-add-button">+ add template</button>
+              </div>
+
+              <div class="panel" data-settings-panel="shared">
+                <h2 style="margin-top:0;">Shared assertions</h2>
+                <p class="hint" style="margin:0 0 10px;">Reusable functions — call as <code>shared.&lt;name&gt;(request, response, matchedLogLines)</code> from any scenario's assertion code.</p>
+                <div id="shared-assertions-list"></div>
+                <button type="button" id="add-shared-assertion-button" class="secondary pane-add-button">+ add shared assertion</button>
+              </div>
             </div>
+          </div>
+        </div>
+
+        <!-- Template / shared-assertion editors: fixed-position overlays (like the CSV import flow)
+             so opening either never reflows the suite tree / scenario list / settings column behind
+             them, and they get a real amount of screen space to edit code in. -->
+        <div id="template-editor-overlay" class="code-editor-overlay" style="display:none;">
+          <div class="code-editor-panel">
+            <div class="code-editor-header">
+              <div class="code-editor-title-group">
+                <span class="hint" style="margin:0;">Template:</span>
+                <input type="text" id="template-name-input" class="code-editor-name-input" spellcheck="false" />
+                <span class="hint" style="margin:0;">.json</span>
+              </div>
+              <div class="row">
+                <button class="secondary" id="template-cancel">Cancel</button>
+                <button id="template-save">Save</button>
+              </div>
+            </div>
+            <p class="hint" style="margin:6px 0;">Plain JSON request body. Renaming here does not update scenarios/steps that already reference the old name.</p>
+            <div class="code-editor-body">
+              <textarea id="template-editor-body"></textarea>
+            </div>
+            <div id="template-error" style="color:var(--fail); margin-top:8px; white-space:pre-wrap;"></div>
+          </div>
+        </div>
+
+        <div id="snippet-editor-overlay" class="code-editor-overlay" style="display:none;">
+          <div class="code-editor-panel">
+            <div class="code-editor-header">
+              <div class="code-editor-title-group">
+                <span class="hint" style="margin:0;">Shared assertion:</span>
+                <input type="text" id="snippet-name-input" class="code-editor-name-input" spellcheck="false" />
+              </div>
+              <div class="row">
+                <button class="secondary" id="snippet-cancel">Cancel</button>
+                <button id="snippet-save">Save</button>
+              </div>
+            </div>
+            <p class="hint" style="margin:6px 0;">Function body run with (request, response, matchedLogLines) in scope; return true/false. Renaming here does not update scenarios that already call <code>shared.&lt;old name&gt;(...)</code>.</p>
+            <div class="code-editor-body">
+              <textarea id="snippet-code"></textarea>
+            </div>
+            <div id="snippet-error" style="color:var(--fail); margin-top:8px; white-space:pre-wrap;"></div>
           </div>
         </div>
 
@@ -349,6 +425,8 @@ await assert.logContainsAny(['A', 'B']);</code></pre>
         </div>
       </div>
     </main>
+
+    <div class="pane-resizer" data-resize="side" title="Drag to resize"></div>
 
     <!-- Right pane: live run progress + this scenario's own history -->
     <aside class="pane pane-side">

@@ -30,6 +30,10 @@ const api = {
     request('PUT', `/api/suites/${encodeURIComponent(suiteName)}/templates/${encodeURIComponent(templateName)}`, body),
   deleteTemplate: (suiteName, templateName) =>
     request('DELETE', `/api/suites/${encodeURIComponent(suiteName)}/templates/${encodeURIComponent(templateName)}`),
+  renameTemplate: (suiteName, templateName, newName) =>
+    request('POST', `/api/suites/${encodeURIComponent(suiteName)}/templates/${encodeURIComponent(templateName)}/rename`, {
+      newName,
+    }),
   startRun: (suite, filter) => request('POST', '/api/runs', { suite, filter }),
   streamRun: (runId, onEvent) => {
     const source = new EventSource(`/api/runs/${encodeURIComponent(runId)}/events`);
@@ -52,4 +56,5 @@ const api = {
     request('GET', `/api/suites/${encodeURIComponent(suiteName)}/results/${encodeURIComponent(fileName)}`),
   getScenarioHistory: (suiteName, scenarioId) =>
     request('GET', `/api/suites/${encodeURIComponent(suiteName)}/scenarios/${encodeURIComponent(scenarioId)}/history`),
+  deleteSuiteHistory: (suiteName) => request('DELETE', `/api/suites/${encodeURIComponent(suiteName)}/history`),
 };
