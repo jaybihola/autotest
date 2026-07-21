@@ -4,17 +4,30 @@ import { validateSuite, assertValid } from '../lib/schema.js';
 import { loadSuite, suiteDir, suiteJsonPath, templatesDirFor, resultsDirFor, listSuiteNames } from '../lib/loadSuite.js';
 import { runSuite } from '../lib/runEngine.js';
 import { saveResults, listResults, loadResult } from '../lib/resultsStore.js';
+import { listAllResults } from '../lib/historyStore.js';
 import { createRun, recordEvent, finishRun, failRun, getRun } from './runRegistry.js';
 import { streamRun } from './sse.js';
 
-const SAFE_NAME = /^[a-zA-Z0-9_-]+$/;
+// Suite names are folder paths now — suites can live inside purely-organizational subfolders
+// (suites/team/checkout/order-flow). The client sends a suite name through encodeURIComponent,
+// which percent-encodes internal "/" as "%2F"; Node's URL.pathname preserves that undecoded, so it
+// arrives here as one URL segment (parts[N]) exactly like every flat name already did — decode
+// first, then validate the slash-joined path (each segment restricted, no "..", no empty/leading/
+// trailing slash).
+const SAFE_NESTED_NAME = /^[a-zA-Z0-9_-]+(\/[a-zA-Z0-9_-]+)*$/;
 const SAFE_FILENAME = /^[a-zA-Z0-9_.-]+\.json$/;
 
 function safeName(name) {
-  if (typeof name !== 'string' || !SAFE_NAME.test(name)) {
+  let decoded;
+  try {
+    decoded = typeof name === 'string' ? decodeURIComponent(name) : undefined;
+  } catch {
+    decoded = undefined;
+  }
+  if (typeof decoded !== 'string' || !SAFE_NESTED_NAME.test(decoded)) {
     throw new Error(`invalid name: "${name}"`);
   }
-  return name;
+  return decoded;
 }
 
 function safeFileName(name) {
@@ -184,32 +197,11 @@ function createRoutes({ suitesDir }) {
       return streamRun(req, res, run);
     }
 
-    // GET /api/suites/:suite/results — list past runs for that suite, lightweight summary.
-    if (
-      req.method === 'GET' &&
-      parts.length === 4 &&
-      parts[0] === 'api' &&
-      parts[1] === 'suites' &&
-      parts[3] === 'results'
-    ) {
-      const suiteName = safeName(parts[2]);
-      const files = listResults(resultsDirFor(suitesDir, suiteName));
-      const summaries = files.map((filePath) => {
-        const run = loadResult(filePath);
-        const counts = run.results.reduce((acc, r) => {
-          acc[r.status] = (acc[r.status] ?? 0) + 1;
-          return acc;
-        }, {});
-        return {
-          fileName: path.basename(filePath),
-          suite: run.suite,
-          startedAt: run.startedAt,
-          finishedAt: run.finishedAt,
-          total: run.results.length,
-          counts,
-        };
-      });
-      return sendJson(res, 200, summaries);
+    // GET /api/history — every suite's runs, tagged with which suite each belongs to, most recent
+    // first. Suite history is global by default; filtering to one suite is a client-side concern
+    // over this one list, not a separate per-suite fetch (see lib/historyStore.js).
+    if (req.method === 'GET' && pathname === '/api/history') {
+      return sendJson(res, 200, listAllResults(suitesDir));
     }
 
     // GET /api/suites/:suite/results/:fileName — full detail for one run.

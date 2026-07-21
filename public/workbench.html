@@ -14,227 +14,304 @@
 <body>
   <header class="topbar">
     <span class="brand">autotest</span>
-    <div id="suite-switcher" class="suite-switcher"></div>
-    <button id="new-suite-button" class="secondary">New suite…</button>
-    <div class="topbar-spacer"></div>
+    <div class="tab-strip" id="tab-strip"></div>
     <span id="run-status" class="summary-line"></span>
     <div id="progress-wrap" style="display:none;">
       <div class="progress-bar"><div class="progress-bar-fill" id="progress-fill" style="width:0%"></div></div>
     </div>
-    <button id="toggle-right-pane" class="secondary" title="Show/hide suite settings">
+    <button id="toggle-right-pane" class="secondary" title="Show/hide side panel">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:middle;"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="15" y1="4" x2="15" y2="20"/></svg>
     </button>
   </header>
 
   <div class="workbench-grid" id="workbench-grid">
-    <!-- Left pane: scenario list -->
-    <aside class="pane pane-scenarios">
-      <button id="history-nav-button" class="secondary pane-history-button">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:middle; margin-right:6px;"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>Suite history
-      </button>
+    <!-- Left pane: suite/folder tree — replaces the old header suite-switcher + single-suite scenario list -->
+    <aside class="pane pane-tree">
       <div class="pane-header-row">
-        <input type="text" id="filter-input" placeholder="filter, e.g. AV-* (also sets Run scope)" />
-        <button id="run-button" title="Run matching scenarios">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" style="vertical-align:middle;"><path d="M8 5v14l11-7z"/></svg>
+        <button id="history-nav-button" class="secondary" title="Suite history (every suite, filterable)" style="flex:1 1 auto;">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:middle; margin-right:6px;"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>History
+        </button>
+        <button id="new-suite-button" class="secondary" title="New suite">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:middle;"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
         </button>
       </div>
-      <button id="add-scenario-button" class="secondary pane-add-button">+ Add scenario</button>
-      <ul id="scenario-list"></ul>
-      <div id="empty-state" class="empty-state" style="display:none;">
+      <ul id="suite-tree" class="tree"></ul>
+      <div id="tree-empty-state" class="empty-state" style="display:none;">
         <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z"/></svg>
-        No scenarios yet — add one above.
+        No suites yet — create one above.
       </div>
     </aside>
 
-    <!-- Center pane: two modes — a selected scenario's detail, or suite-wide run history -->
+    <!-- Center pane: virtual tab strip + whichever tab is active -->
     <main class="pane pane-detail">
-      <div id="scenario-detail-view">
-        <div id="config-header"></div>
-        <div id="config-empty" class="empty-state">
+      <div class="tab-content" id="tab-content">
+        <div id="empty-tab-state" class="empty-state">
           <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z"/></svg>
-          Select a scenario on the left, or add one.
+          Click a suite or scenario on the left to open it. Cmd/Ctrl-click opens it in a new tab.
         </div>
 
-        <div id="config-form" class="request-response-split" style="display:none;">
-          <!-- Request half -->
-          <div class="request-pane">
-            <div class="config-identity field-list">
-              <label style="max-width:260px;">ID<input type="text" id="modal-id" /></label>
-              <label>Description<input type="text" id="modal-description" /></label>
+        <!-- Scenario tab: Postman-style Request/Response split -->
+        <div id="scenario-tab-view" style="display:none;">
+          <div id="config-header"></div>
+          <div id="config-form" class="request-response-split" style="display:none;">
+            <!-- Request half -->
+            <div class="request-pane">
+              <div class="config-identity field-list">
+                <label style="max-width:260px;">ID<input type="text" id="modal-id" /></label>
+                <label>Description<input type="text" id="modal-description" /></label>
+              </div>
+
+              <div class="row config-deps">
+                <div class="tag-list" id="config-dependson"></div>
+                <select id="config-dependson-add"><option value="">+ depends on…</option></select>
+                <label class="row config-skip-label">
+                  <input type="checkbox" id="config-skip" /> Skip this scenario
+                </label>
+              </div>
+
+              <div id="single-step-editor">
+                <div class="row request-line">
+                  <select id="modal-method">
+                    <option>GET</option><option>POST</option><option>PUT</option><option>DELETE</option>
+                  </select>
+                  <input type="text" id="modal-path" placeholder="/orders" />
+                  <select id="modal-template" title="Template"></select>
+                  <button type="button" id="reset-body-button" class="secondary">Reset to template</button>
+                </div>
+
+                <div class="detail-tabs">
+                  <button class="tab-button active" id="subtab-body">Body</button>
+                  <button class="tab-button" id="subtab-headers">Headers</button>
+                  <button class="tab-button" id="subtab-tests">Tests</button>
+                </div>
+
+                <div id="subtab-body-panel">
+                  <label class="hint" id="modal-body-hint">Only fields you change from the template are saved.
+                    <textarea id="modal-body" rows="14"></textarea>
+                  </label>
+                </div>
+
+                <div id="subtab-headers-panel" style="display:none;">
+                  <p class="hint" style="margin:0 0 8px;">Optional — overrides suite defaults.</p>
+                  <div id="modal-headers"></div>
+                  <button type="button" id="add-header-row-modal" class="secondary" style="margin-top:8px;">+ add header</button>
+                </div>
+
+                <div id="subtab-tests-panel" class="field-list" style="display:none;">
+                  <p class="hint" id="setup-scenario-hint" style="display:none; margin:0;">
+                    ⚙ No checks configured — this fires its request and nothing else. Fine for a
+                    "setup" scenario (e.g. establishing state another scenario depends on), but it
+                    won't be flagged pass/fail beyond the request itself succeeding.
+                  </p>
+                  <div class="row">
+                    <label style="flex:1;">Log must contain (all of)
+                      <div class="tag-list" id="modal-logcontains"></div>
+                    </label>
+                    <label style="flex:1;">Log must NOT contain (any of)
+                      <div class="tag-list" id="modal-lognotcontains"></div>
+                    </label>
+                  </div>
+                  <label style="max-width:160px;">Timeout (ms)<input type="number" id="modal-timeout" /></label>
+                  <label>Assertion code (optional) — return true/false. Type <code>shared.</code> for autocomplete, or press Ctrl-Space.
+                    <textarea id="modal-assertion-code" rows="6"></textarea>
+                  </label>
+                  <details class="api-reference">
+                    <summary>Assertion API reference</summary>
+                    <div class="api-reference-body">
+                      <table class="api-scope-table">
+                        <thead><tr><th>In scope</th><th>Shape</th><th>Description</th></tr></thead>
+                        <tbody>
+                          <tr><td><code>request</code></td><td><code>{ method, url, body, headers }</code></td><td>Exactly what was sent.</td></tr>
+                          <tr><td><code>response</code></td><td><code>{ status, body }</code></td><td>Parsed JSON if possible, else raw text.</td></tr>
+                          <tr><td><code>matchedLogLines</code></td><td><code>string[]</code></td><td>New log lines seen while waiting (empty if <code>logContains</code>/<code>logNotContains</code> weren't set).</td></tr>
+                          <tr><td><code>steps</code></td><td><code>Array&lt;{ request, response, matchedLogLines }&gt;</code></td><td>Every earlier step in this scenario, in order (empty for the first/only step).</td></tr>
+                          <tr><td><code>shared</code></td><td><code>{ name(...) → boolean }</code></td><td>Every shared assertion defined in this suite's settings, callable directly.</td></tr>
+                        </tbody>
+                      </table>
+                      <p class="hint" style="margin:10px 0 4px;">Return <code>true</code> to pass, <code>false</code> to fail. Throwing counts as an error (not a fail).</p>
+                      <pre><code>return response.status === 200 &amp;&amp; response.body.status === 'baseline';</code></pre>
+                      <p class="hint" style="margin:10px 0 4px;">Calling a shared assertion:</p>
+                      <pre><code>return shared.checkBothStatusesOnSameLine(request, response, matchedLogLines);</code></pre>
+                      <p class="hint" id="modal-shared-list" style="margin-top:10px;"></p>
+                    </div>
+                  </details>
+                </div>
+
+                <button type="button" class="secondary" id="add-step-button" style="margin-top:12px;">🔗 Add step (make this multi-step)</button>
+              </div>
+
+              <div id="steps-editor" style="display:none;">
+                <div class="row" id="step-tabs"></div>
+                <p class="hint" style="margin:8px 0;">
+                  Raw JSON per step — <code>{ name, request, expect, capture }</code>. Same shapes as
+                  the single-step editor's fields, edited directly; power-user surface for a feature
+                  that's inherently more advanced than the common case.
+                </p>
+                <textarea id="step-body" rows="16"></textarea>
+                <div id="step-error" style="color:var(--fail); white-space:pre-wrap; margin-top:6px;"></div>
+                <div class="row" style="margin-top:10px;">
+                  <button type="button" class="danger" id="step-remove-button">Remove this step</button>
+                </div>
+              </div>
+
+              <div id="modal-error" style="color:var(--fail); white-space:pre-wrap;"></div>
+              <div class="row config-actions">
+                <button id="scenario-save" title="⌘/Ctrl+Enter">Save</button>
+                <button class="secondary" id="scenario-cancel">Revert</button>
+              </div>
             </div>
 
-            <div class="row config-deps">
-              <div class="tag-list" id="config-dependson"></div>
-              <select id="config-dependson-add"><option value="">+ depends on…</option></select>
-              <label class="row config-skip-label">
-                <input type="checkbox" id="config-skip" /> Skip this scenario
+            <!-- Response half -->
+            <div class="response-pane">
+              <h2 style="margin-top:0;">Response</h2>
+              <div id="config-response-content"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Suite-detail tab: settings + shared assertions + this suite's scenario list/filter/Run -->
+        <div id="suite-detail-tab-view" style="display:none;">
+          <div class="detail-header">
+            <div>
+              <h1 id="suite-detail-title"></h1>
+              <p class="hint" id="suite-detail-path" style="margin:2px 0 0;"></p>
+            </div>
+          </div>
+
+          <div class="suite-detail-split">
+            <div class="suite-detail-scenarios-col">
+              <div class="pane-header-row">
+                <input type="text" id="filter-input" placeholder="filter, e.g. AV-* (also sets Run scope)" />
+                <button id="run-button" title="Run matching scenarios">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" style="vertical-align:middle;"><path d="M8 5v14l11-7z"/></svg>
+                </button>
+              </div>
+              <button id="add-scenario-button" class="secondary pane-add-button">+ Add scenario</button>
+              <ul id="scenario-list"></ul>
+              <div id="empty-state" class="empty-state" style="display:none;">
+                <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z"/></svg>
+                No scenarios yet — add one above.
+              </div>
+            </div>
+
+            <div class="suite-detail-settings-col">
+              <div class="panel">
+                <h2 style="margin-top:0;">Suite settings</h2>
+                <div class="field-list">
+                  <label>Description<input type="text" id="setting-description" /></label>
+                  <label>Base URL<input type="text" id="setting-baseurl" placeholder="http://localhost:5000" /></label>
+                  <label>Log file<input type="text" id="setting-logfile" placeholder="/path/to/console-output.log" /></label>
+                  <label>Default timeout (ms)<input type="number" id="setting-timeout" /></label>
+                  <label>Default headers (sent with every request — e.g. Authorization)
+                    <div id="setting-headers"></div>
+                    <button type="button" id="add-header-row" class="secondary" style="align-self:flex-start;">+ add header</button>
+                  </label>
+                  <label>Shared assertions (reusable functions — call as <code>shared.&lt;name&gt;(request, response, matchedLogLines)</code> from any scenario's assertion code)
+                    <div id="shared-assertions-list"></div>
+                    <button type="button" id="add-shared-assertion-button" class="secondary" style="align-self:flex-start;">+ add shared assertion</button>
+                  </label>
+
+                  <div id="snippet-editor" style="display:none;">
+                    <div class="row" style="justify-content:space-between;">
+                      <strong id="snippet-editor-title">Shared assertion</strong>
+                      <div class="row">
+                        <button class="secondary" id="snippet-cancel">Cancel</button>
+                        <button id="snippet-save">Save</button>
+                      </div>
+                    </div>
+                    <p class="hint" style="margin:6px 0;">Function body run with (request, response, matchedLogLines) in scope; return true/false.</p>
+                    <textarea id="snippet-code"></textarea>
+                    <div id="snippet-error" style="color:var(--fail); margin-top:8px; white-space:pre-wrap;"></div>
+                  </div>
+                </div>
+                <div class="row" style="margin-top:10px;">
+                  <button id="save-settings-button">Save suite settings</button>
+                  <button class="secondary" id="clear-suite-state-button" title="Resets selected scenario, filter, and live run statuses for this suite. Suite history is not affected.">Clear session state</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- History tab: global runs list (filterable by suite) -> one run's scenario table, with a
+             detail panel that pops up to its right when a row is clicked. -->
+        <div id="history-tab-view" style="display:none;">
+          <div id="history-runs-level">
+            <div class="row" style="justify-content:space-between; margin-bottom:12px;">
+              <h1 style="margin:0;">Suite history</h1>
+              <select id="history-suite-filter"><option value="">All suites</option></select>
+            </div>
+            <p class="hint" style="margin:0 0 10px;">Every run (GUI or CLI) across every suite, permanently saved.</p>
+            <div class="table-scroll">
+              <table id="runs-table">
+                <thead><tr><th>Suite</th><th>Started</th><th>Total</th><th>Pass</th><th>Fail</th><th>Error</th></tr></thead>
+                <tbody id="runs-body"></tbody>
+              </table>
+            </div>
+            <div id="results-empty-state" class="empty-state" style="display:none;">
+              <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z"/></svg>
+              No runs yet.
+            </div>
+          </div>
+
+          <div id="history-run-level" style="display:none;">
+            <button class="secondary" id="history-back-to-runs">← Back to runs</button>
+            <p class="hint" id="history-run-summary" style="margin:10px 0 12px;"></p>
+            <div class="row" style="margin-bottom:10px;">
+              <input type="text" id="history-run-filter" placeholder="filter, e.g. AV-*" />
+              <label class="row" style="gap:6px; font-size:13px; color:var(--text-dim);">
+                <input type="checkbox" id="history-only-failures" /> Only failed/error
               </label>
             </div>
 
-            <div id="single-step-editor">
-              <div class="row request-line">
-                <select id="modal-method">
-                  <option>GET</option><option>POST</option><option>PUT</option><option>DELETE</option>
-                </select>
-                <input type="text" id="modal-path" placeholder="/orders" />
-                <select id="modal-template" title="Template"></select>
-                <button type="button" id="reset-body-button" class="secondary">Reset to template</button>
-              </div>
-
-              <div class="detail-tabs">
-                <button class="tab-button active" id="subtab-body">Body</button>
-                <button class="tab-button" id="subtab-headers">Headers</button>
-                <button class="tab-button" id="subtab-tests">Tests</button>
-              </div>
-
-              <div id="subtab-body-panel">
-                <label class="hint" id="modal-body-hint">Only fields you change from the template are saved.
-                  <textarea id="modal-body" rows="14"></textarea>
-                </label>
-              </div>
-
-              <div id="subtab-headers-panel" style="display:none;">
-                <p class="hint" style="margin:0 0 8px;">Optional — overrides suite defaults.</p>
-                <div id="modal-headers"></div>
-                <button type="button" id="add-header-row-modal" class="secondary" style="margin-top:8px;">+ add header</button>
-              </div>
-
-              <div id="subtab-tests-panel" class="field-list" style="display:none;">
-                <p class="hint" id="setup-scenario-hint" style="display:none; margin:0;">
-                  ⚙ No checks configured — this fires its request and nothing else. Fine for a
-                  "setup" scenario (e.g. establishing state another scenario depends on), but it
-                  won't be flagged pass/fail beyond the request itself succeeding.
-                </p>
-                <div class="row">
-                  <label style="flex:1;">Log must contain (all of)
-                    <div class="tag-list" id="modal-logcontains"></div>
-                  </label>
-                  <label style="flex:1;">Log must NOT contain (any of)
-                    <div class="tag-list" id="modal-lognotcontains"></div>
-                  </label>
+            <div id="history-run-split" class="history-run-split">
+              <div class="history-run-table-col">
+                <div class="table-scroll">
+                  <table id="history-scenario-table">
+                    <thead><tr><th>ID</th><th>Description</th><th>Status</th><th>Duration</th></tr></thead>
+                    <tbody id="history-scenario-list"></tbody>
+                  </table>
                 </div>
-                <label style="max-width:160px;">Timeout (ms)<input type="number" id="modal-timeout" /></label>
-                <label>Assertion code (optional) — return true/false. Type <code>shared.</code> for autocomplete, or press Ctrl-Space.
-                  <textarea id="modal-assertion-code" rows="6"></textarea>
-                </label>
-                <details class="api-reference">
-                  <summary>Assertion API reference</summary>
-                  <div class="api-reference-body">
-                    <table class="api-scope-table">
-                      <thead><tr><th>In scope</th><th>Shape</th><th>Description</th></tr></thead>
-                      <tbody>
-                        <tr><td><code>request</code></td><td><code>{ method, url, body, headers }</code></td><td>Exactly what was sent.</td></tr>
-                        <tr><td><code>response</code></td><td><code>{ status, body }</code></td><td>Parsed JSON if possible, else raw text.</td></tr>
-                        <tr><td><code>matchedLogLines</code></td><td><code>string[]</code></td><td>New log lines seen while waiting (empty if <code>logContains</code>/<code>logNotContains</code> weren't set).</td></tr>
-                        <tr><td><code>steps</code></td><td><code>Array&lt;{ request, response, matchedLogLines }&gt;</code></td><td>Every earlier step in this scenario, in order (empty for the first/only step).</td></tr>
-                        <tr><td><code>shared</code></td><td><code>{ name(...) → boolean }</code></td><td>Every shared assertion defined in this suite's settings, callable directly.</td></tr>
-                      </tbody>
-                    </table>
-                    <p class="hint" style="margin:10px 0 4px;">Return <code>true</code> to pass, <code>false</code> to fail. Throwing counts as an error (not a fail).</p>
-                    <pre><code>return response.status === 200 &amp;&amp; response.body.status === 'baseline';</code></pre>
-                    <p class="hint" style="margin:10px 0 4px;">Calling a shared assertion:</p>
-                    <pre><code>return shared.checkBothStatusesOnSameLine(request, response, matchedLogLines);</code></pre>
-                    <p class="hint" id="modal-shared-list" style="margin-top:10px;"></p>
+                <div id="history-run-empty-state" class="empty-state" style="display:none;">
+                  <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                  No scenarios match.
+                </div>
+              </div>
+
+              <div id="history-scenario-panel" class="history-scenario-panel" style="display:none;">
+                <div class="detail-header">
+                  <div>
+                    <h1 id="history-scenario-title" style="margin:0 0 2px;"></h1>
+                    <p class="hint" id="history-scenario-desc" style="margin:0;"></p>
                   </div>
-                </details>
-              </div>
-
-              <button type="button" class="secondary" id="add-step-button" style="margin-top:12px;">🔗 Add step (make this multi-step)</button>
-            </div>
-
-            <div id="steps-editor" style="display:none;">
-              <div class="row" id="step-tabs"></div>
-              <p class="hint" style="margin:8px 0;">
-                Raw JSON per step — <code>{ name, request, expect, capture }</code>. Same shapes as
-                the single-step editor's fields, edited directly; power-user surface for a feature
-                that's inherently more advanced than the common case.
-              </p>
-              <textarea id="step-body" rows="16"></textarea>
-              <div id="step-error" style="color:var(--fail); white-space:pre-wrap; margin-top:6px;"></div>
-              <div class="row" style="margin-top:10px;">
-                <button type="button" class="danger" id="step-remove-button">Remove this step</button>
+                  <div class="row">
+                    <span class="row" id="history-scenario-badges"></span>
+                    <button class="secondary" id="history-scenario-close" title="Close">
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" style="vertical-align:middle;"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                    </button>
+                  </div>
+                </div>
+                <div id="history-scenario-detail"></div>
               </div>
             </div>
-
-            <div id="modal-error" style="color:var(--fail); white-space:pre-wrap;"></div>
-            <div class="row config-actions">
-              <button id="scenario-save" title="⌘/Ctrl+Enter">Save</button>
-              <button class="secondary" id="scenario-cancel">Revert</button>
-            </div>
-          </div>
-
-          <!-- Response half -->
-          <div class="response-pane">
-            <h2 style="margin-top:0;">Response</h2>
-            <div id="config-response-content"></div>
-          </div>
-        </div>
-      </div>
-
-      <div id="history-view" style="display:none;">
-        <!-- Level 1: every past run for this suite -->
-        <div id="history-runs-level">
-          <h1 style="margin-bottom:12px;">Suite history</h1>
-          <p class="hint" style="margin:0 0 10px;">Every run (GUI or CLI) for this suite, permanently saved.</p>
-          <div class="table-scroll">
-            <table id="runs-table">
-              <thead><tr><th>Started</th><th>Total</th><th>Pass</th><th>Fail</th><th>Error</th></tr></thead>
-              <tbody id="runs-body"></tbody>
-            </table>
-          </div>
-          <div id="results-empty-state" class="empty-state" style="display:none;">
-            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z"/></svg>
-            No runs yet — click Run on the left.
           </div>
         </div>
 
-        <!-- Level 2: one run's scenario table, with a detail panel that pops up to its right when
-             a row is clicked (rather than navigating away to a separate full-page view). -->
-        <div id="history-run-level" style="display:none;">
-          <button class="secondary" id="history-back-to-runs">← Back to runs</button>
-          <p class="hint" id="history-run-summary" style="margin:10px 0 12px;"></p>
-          <div class="row" style="margin-bottom:10px;">
-            <input type="text" id="history-run-filter" placeholder="filter, e.g. AV-*" />
-            <label class="row" style="gap:6px; font-size:13px; color:var(--text-dim);">
-              <input type="checkbox" id="history-only-failures" /> Only failed/error
-            </label>
-          </div>
-
-          <div id="history-run-split" class="history-run-split">
-            <div class="history-run-table-col">
-              <div class="table-scroll">
-                <table id="history-scenario-table">
-                  <thead><tr><th>ID</th><th>Description</th><th>Status</th><th>Duration</th></tr></thead>
-                  <tbody id="history-scenario-list"></tbody>
-                </table>
-              </div>
-              <div id="history-run-empty-state" class="empty-state" style="display:none;">
-                <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-                No scenarios match.
-              </div>
-            </div>
-
-            <div id="history-scenario-panel" class="history-scenario-panel" style="display:none;">
-              <div class="detail-header">
-                <div>
-                  <h1 id="history-scenario-title" style="margin:0 0 2px;"></h1>
-                  <p class="hint" id="history-scenario-desc" style="margin:0;"></p>
-                </div>
-                <div class="row">
-                  <span class="row" id="history-scenario-badges"></span>
-                  <button class="secondary" id="history-scenario-close" title="Close">
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" style="vertical-align:middle;"><path d="M18 6 6 18M6 6l12 12"/></svg>
-                  </button>
-                </div>
-              </div>
-              <div id="history-scenario-detail"></div>
+        <!-- History-run tab: one specific run opened directly into its own tab (Cmd/Ctrl-click a
+             history row), for comparing runs side by side without losing the global list's place. -->
+        <div id="history-run-tab-view" style="display:none;">
+          <div class="detail-header">
+            <div>
+              <h1 id="history-run-tab-title" style="margin:0 0 2px;"></h1>
+              <p class="hint" id="history-run-tab-summary" style="margin:0;"></p>
             </div>
           </div>
+          <div id="history-run-tab-content"></div>
         </div>
       </div>
     </main>
 
-    <!-- Right pane: live run progress + suite settings -->
+    <!-- Right pane: live run progress + this scenario's own history -->
     <aside class="pane pane-side">
       <div class="panel" id="live-run-panel" style="display:none;">
         <div class="row" style="justify-content:space-between; margin-bottom:8px;">
@@ -251,41 +328,6 @@
         </div>
         <ul id="scenario-history-list"></ul>
         <p class="hint" id="scenario-history-empty" style="margin:4px 0 0; display:none;">No past runs yet for this scenario.</p>
-      </div>
-
-      <div class="panel">
-        <h2 style="margin-top:0;">Suite settings</h2>
-        <div class="field-list">
-          <label>Description<input type="text" id="setting-description" /></label>
-          <label>Base URL<input type="text" id="setting-baseurl" placeholder="http://localhost:5000" /></label>
-          <label>Log file<input type="text" id="setting-logfile" placeholder="/path/to/console-output.log" /></label>
-          <label>Default timeout (ms)<input type="number" id="setting-timeout" /></label>
-          <label>Default headers (sent with every request — e.g. Authorization)
-            <div id="setting-headers"></div>
-            <button type="button" id="add-header-row" class="secondary" style="align-self:flex-start;">+ add header</button>
-          </label>
-          <label>Shared assertions (reusable functions — call as <code>shared.&lt;name&gt;(request, response, matchedLogLines)</code> from any scenario's assertion code)
-            <div id="shared-assertions-list"></div>
-            <button type="button" id="add-shared-assertion-button" class="secondary" style="align-self:flex-start;">+ add shared assertion</button>
-          </label>
-
-          <div id="snippet-editor" style="display:none;">
-            <div class="row" style="justify-content:space-between;">
-              <strong id="snippet-editor-title">Shared assertion</strong>
-              <div class="row">
-                <button class="secondary" id="snippet-cancel">Cancel</button>
-                <button id="snippet-save">Save</button>
-              </div>
-            </div>
-            <p class="hint" style="margin:6px 0;">Function body run with (request, response, matchedLogLines) in scope; return true/false.</p>
-            <textarea id="snippet-code"></textarea>
-            <div id="snippet-error" style="color:var(--fail); margin-top:8px; white-space:pre-wrap;"></div>
-          </div>
-        </div>
-        <div class="row" style="margin-top:10px;">
-          <button id="save-settings-button">Save suite settings</button>
-          <button class="secondary" id="clear-suite-state-button" title="Resets selected scenario, filter, and live run statuses for this suite. Suite history is not affected.">Clear session state</button>
-        </div>
       </div>
     </aside>
   </div>
