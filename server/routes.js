@@ -227,6 +227,38 @@ function createRoutes({ suitesDir }) {
       return sendJson(res, 200, loadResult(filePath));
     }
 
+    // GET /api/suites/:suite/scenarios/:scenarioId/history — every past run's result for one
+    // scenario id, most-recent-first. Lets the Workbench show a scenario's own history quickly
+    // without the client fetching every run's full detail (every other scenario in it too) just
+    // to pick one id back out.
+    if (
+      req.method === 'GET' &&
+      parts.length === 6 &&
+      parts[0] === 'api' &&
+      parts[1] === 'suites' &&
+      parts[3] === 'scenarios' &&
+      parts[5] === 'history'
+    ) {
+      const suiteName = safeName(parts[2]);
+      const scenarioId = decodeURIComponent(parts[4]);
+      const files = listResults(resultsDirFor(suitesDir, suiteName));
+      const history = files
+        .map((filePath) => {
+          const run = loadResult(filePath);
+          const result = run.results.find((r) => r.id === scenarioId);
+          if (!result) return null;
+          return {
+            fileName: path.basename(filePath),
+            startedAt: run.startedAt,
+            status: result.status,
+            reason: result.reason ?? null,
+            durationMs: result.durationMs ?? null,
+          };
+        })
+        .filter(Boolean);
+      return sendJson(res, 200, history);
+    }
+
     return sendJson(res, 404, { error: `no route for ${req.method} ${pathname}` });
   }
 

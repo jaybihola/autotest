@@ -22,6 +22,16 @@ let skipChecked = false; // current scenario's skip draft
 let usingStepsMode = false; // true when the selected/draft scenario has a "steps" array
 let stepsDraft = []; // step objects being edited, only meaningful when usingStepsMode
 let activeStepIndex = 0;
+let activeResponseEditors = []; // read-only CodeMirror instances currently mounted in the Response pane
+
+// History mode has 3 drill-down levels — see "Right pane: History" below.
+let historySubView = 'runs'; // 'runs' | 'run' | 'scenario'
+let currentRunFile = null; // fileName of the run currently open at level 2/3
+let currentRunData = null; // full run JSON (api.getResult), cached while viewing that run
+let historyOnlyFailures = false;
+let historyRunFilterText = '';
+let selectedHistoryScenarioId = null;
+let activeHistoryEditors = []; // read-only CodeMirror instances currently mounted in level 3
 
 const bodyEditor = attachJsonEditor(document.getElementById('modal-body'));
 const assertionCodeEditor = attachJsEditor(document.getElementById('modal-assertion-code'));
@@ -45,26 +55,185 @@ function escapeHtml(str) {
   return str.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 }
 
+// Same icon markup used statically in workbench.html's other .empty-state divs — this is the only
+// one whose message is set dynamically (empty suite vs. filtered-to-nothing), so it's the only one
+// that needs the icon re-applied in JS rather than left alone in the static HTML.
+const EMPTY_STATE_ICON =
+  '<svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z"/></svg>';
+
+// ---------- Modal dialog (replaces native confirm()/prompt()/alert() — those don't match the
+// app's theme; simple error notices use the existing inline setStatus() instead of alert()). ----------
+
+function openDialog({ title, message, withInput, defaultValue = '', confirmLabel = 'OK', validate }) {
+  return new Promise((resolve) => {
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-overlay';
+    overlay.innerHTML = `
+      <div class="modal-box">
+        <h2 style="margin-top:0;">${escapeHtml(title)}</h2>
+        ${message ? `<p class="hint" style="margin:4px 0 14px;">${escapeHtml(message)}</p>` : ''}
+        ${withInput ? `<input type="text" class="dialog-input" />` : ''}
+        <p class="dialog-error" style="display:none;"></p>
+        <div class="row" style="justify-content:flex-end; margin-top:16px;">
+          <button class="secondary" data-dialog-cancel>Cancel</button>
+          <button data-dialog-confirm>${escapeHtml(confirmLabel)}</button>
+        </div>
+      </div>`;
+    document.body.appendChild(overlay);
+
+    const input = overlay.querySelector('.dialog-input');
+    const errorEl = overlay.querySelector('.dialog-error');
+    if (input) {
+      input.value = defaultValue;
+      input.focus();
+      input.select();
+    }
+
+    function finish(result) {
+      document.removeEventListener('keydown', onKeydown);
+      overlay.remove();
+      resolve(result);
+    }
+
+    function tryConfirm() {
+      const value = withInput ? input.value.trim() : true;
+      const error = withInput && validate ? validate(value) : null;
+      if (error) {
+        errorEl.textContent = error;
+        errorEl.style.display = 'block';
+        return;
+      }
+      finish(value);
+    }
+
+    function onKeydown(e) {
+      if (e.key === 'Escape') finish(withInput ? null : false);
+      else if (e.key === 'Enter' && (!withInput || document.activeElement === input)) tryConfirm();
+    }
+
+    overlay.querySelector('[data-dialog-confirm]').addEventListener('click', tryConfirm);
+    overlay.querySelector('[data-dialog-cancel]').addEventListener('click', () => finish(withInput ? null : false));
+    overlay.addEventListener('mousedown', (e) => {
+      if (e.target === overlay) finish(withInput ? null : false);
+    });
+    document.addEventListener('keydown', onKeydown);
+  });
+}
+
+// Resolves true/false — replaces confirm().
+function confirmDialog(message, confirmLabel = 'Delete') {
+  return openDialog({ title: 'Confirm', message, confirmLabel });
+}
+
+// Resolves the entered (trimmed) string, or null if cancelled — replaces prompt(). `validate`
+// keeps the dialog open and shows an inline error instead of closing and needing a follow-up
+// alert(), so invalid input can just be corrected in place.
+function promptDialog(label, { defaultValue = '', confirmLabel = 'Create', validate } = {}) {
+  return openDialog({ title: label, withInput: true, defaultValue, confirmLabel, validate });
+}
+
 async function persist() {
   await api.saveSuite(currentSuiteName, currentSuite);
 }
 
-// ---------- sessionStorage — restores selected suite + filter text across a real page refresh ----------
+// ---------- Per-suite UI state cache — switching suites (or refreshing) doesn't lose your place ----------
+// Keyed by suite name, sessionStorage-backed so it survives a real page refresh. Snapshotted right
+// before switching away from a suite (snapshotCurrentSuiteUiState), restored as the default when
+// switching back into it (loadSuite) — overridden by explicit URL params when navigating via
+// back/forward or a pasted URL (see restoreFromUrl below), since those are a more specific signal
+// than "whatever this suite last looked like."
 
-const STORAGE_KEY = 'autotest.workbenchState';
+const SUITE_UI_STATE_KEY = 'autotest.suiteUiState';
 
-function saveUiState(partial) {
-  const current = JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? '{}');
-  sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ ...current, ...partial }));
-}
-
-function loadUiState() {
+function loadSuiteUiStateCache() {
   try {
-    return JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? '{}');
+    return JSON.parse(sessionStorage.getItem(SUITE_UI_STATE_KEY) ?? '{}');
   } catch {
     return {};
   }
 }
+
+const suiteUiState = loadSuiteUiStateCache();
+
+// Also carries resultsById (this session's live run results — status dots, Response pane content)
+// so those survive a suite switch, a refresh, or the back/forward buttons too, not just which
+// scenario/view was open. Called both when leaving a suite (loadSuite) and every time a live run
+// produces a new result (see scenario:done below) — the latter matters because a refresh can
+// happen without ever switching suites, so leaving-a-suite alone wouldn't be enough to persist it.
+function snapshotCurrentSuiteUiState() {
+  if (!currentSuiteName) return;
+  suiteUiState[currentSuiteName] = {
+    selectedScenarioId,
+    filterText: document.getElementById('filter-input').value,
+    viewMode,
+    activeRequestSubTab,
+    resultsById,
+  };
+  sessionStorage.setItem(SUITE_UI_STATE_KEY, JSON.stringify(suiteUiState));
+}
+
+// ---------- URL-based navigation — back/forward/refresh restore the exact suite/scenario/view ----------
+
+function buildUrlParams() {
+  const params = new URLSearchParams();
+  if (currentSuiteName) params.set('suite', currentSuiteName);
+  if (viewMode === 'history') {
+    params.set('view', 'history');
+    if (currentRunFile) {
+      params.set('run', currentRunFile);
+      if (selectedHistoryScenarioId) params.set('historyScenario', selectedHistoryScenarioId);
+    }
+  } else if (selectedScenarioId) {
+    params.set('scenario', selectedScenarioId);
+  }
+  return params;
+}
+
+// Call after any discrete navigation action (selecting a scenario, entering history, opening a
+// run, etc.) so it becomes a real, back/forward-able browser history entry. `push=false` is used
+// when we're already navigating *to* this exact URL (restoreFromUrl/popstate) — pushing again
+// there would create a duplicate entry (or a loop, on popstate).
+function syncUrl(push) {
+  const qs = buildUrlParams().toString();
+  const url = `${location.pathname}${qs ? `?${qs}` : ''}`;
+  if (url === location.pathname + location.search) return;
+  history[push ? 'pushState' : 'replaceState']({ app: true }, '', url);
+}
+
+// Reconstructs the whole app's state from the current URL. Used for the initial page load and for
+// popstate (back/forward) — same logic either way, since both are "the URL changed out from under
+// us, make the UI match it."
+async function restoreFromUrl() {
+  const params = new URLSearchParams(location.search);
+  const requestedSuite = params.get('suite');
+  const view = params.get('view') === 'history' ? 'history' : 'scenario';
+  const scenarioId = params.get('scenario');
+  const runFile = params.get('run');
+  const historyScenarioId = params.get('historyScenario');
+
+  const suites = await api.getSuites();
+  const targetSuite = requestedSuite && suites.some((s) => s.name === requestedSuite) ? requestedSuite : suites[0]?.name;
+  renderSuiteSwitcher(suites, targetSuite);
+  if (!targetSuite) return;
+
+  if (targetSuite !== currentSuiteName) await loadSuite(targetSuite);
+
+  if (view === 'history') {
+    viewMode = 'history';
+    renderCenterPane();
+    if (runFile) {
+      await openRunDetail(runFile, { fromUrl: true });
+      if (historyScenarioId) openHistoryScenarioDetail(historyScenarioId, { fromUrl: true });
+    }
+  } else if (scenarioId) {
+    selectScenario(scenarioId, { fromUrl: true });
+  }
+  syncUrl(false); // normalize (e.g. drop an invalid suite/scenario param) without adding a history entry
+}
+
+window.addEventListener('popstate', () => {
+  restoreFromUrl();
+});
 
 // ---------- Right-pane collapse ----------
 
@@ -224,16 +393,26 @@ function renderSuiteSwitcher(suites, activeName) {
     )
     .join('');
   suiteSwitcher.querySelectorAll('[data-suite]').forEach((btn) => {
-    btn.addEventListener('click', () => loadSuite(btn.dataset.suite));
+    btn.addEventListener('click', () => switchToSuite(btn.dataset.suite));
   });
 }
 
+// User explicitly picked a suite (pill click, or just created one) — as opposed to loadSuite()
+// alone, which is also used internally by restoreFromUrl() where a new history entry would be
+// wrong (we're already navigating to that URL).
+async function switchToSuite(name) {
+  if (name === currentSuiteName) return;
+  await loadSuite(name);
+  syncUrl(true);
+}
+
+// Used only for "just created a new suite, switch to it" — plain restoreFromUrl() handles the
+// normal startup/back-forward case, where a specific suite/scenario/view may already be requested.
 async function loadSuites(selectName) {
   const suites = await api.getSuites();
-  const restored = selectName ?? loadUiState().suiteName;
-  const activeName = restored && suites.some((s) => s.name === restored) ? restored : suites[0]?.name;
+  const activeName = selectName && suites.some((s) => s.name === selectName) ? selectName : suites[0]?.name;
   renderSuiteSwitcher(suites, activeName);
-  if (activeName) await loadSuite(activeName);
+  if (activeName) await switchToSuite(activeName);
 }
 
 function renderSharedAssertions() {
@@ -262,7 +441,8 @@ function renderSharedAssertions() {
 }
 
 async function deleteSharedAssertion(name) {
-  if (!confirm(`Delete shared assertion "${name}"? Any scenario referencing it will start failing with an error.`)) return;
+  const ok = await confirmDialog(`Delete shared assertion "${name}"? Any scenario referencing it will start failing with an error.`);
+  if (!ok) return;
   const backup = structuredClone(currentSuite);
   delete currentSuite.sharedAssertions[name];
   try {
@@ -276,17 +456,16 @@ async function deleteSharedAssertion(name) {
 }
 
 document.getElementById('add-shared-assertion-button').addEventListener('click', async () => {
-  const name = prompt('Shared assertion name (e.g. bothStatusesOnSameLine):');
+  const name = await promptDialog('Shared assertion name (e.g. bothStatusesOnSameLine):', {
+    validate: (value) => {
+      if (!value) return 'Name is required.';
+      if (!/^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(value)) return `"${value}" isn't a valid name.`;
+      if (currentSuite.sharedAssertions?.[value] !== undefined) return `"${value}" already exists.`;
+      return null;
+    },
+  });
   if (!name) return;
-  if (!/^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(name)) {
-    alert(`"${name}" isn't a valid name.`);
-    return;
-  }
   currentSuite.sharedAssertions = currentSuite.sharedAssertions ?? {};
-  if (currentSuite.sharedAssertions[name] !== undefined) {
-    alert(`"${name}" already exists.`);
-    return;
-  }
   currentSuite.sharedAssertions[name] = 'return true;';
   try {
     await persist();
@@ -294,22 +473,28 @@ document.getElementById('add-shared-assertion-button').addEventListener('click',
     openSnippetEditor(name);
   } catch (err) {
     delete currentSuite.sharedAssertions[name];
-    alert(`Failed to create: ${err.message}`);
+    setStatus(`Failed to create: ${err.message}`, true);
   }
 });
 
 async function loadSuite(name) {
+  snapshotCurrentSuiteUiState(); // remember where we were in the outgoing suite, under its own name
+
   currentSuiteName = name;
   currentSuite = await api.getSuite(name);
   templateNames = await api.getTemplates(name);
-  resultsById = {};
-  selectedScenarioId = null;
-  saveUiState({ suiteName: name });
   suiteSwitcher.querySelectorAll('.suite-pill').forEach((btn) => btn.classList.toggle('active', btn.dataset.suite === name));
 
-  const restoredFilter = loadUiState().filterText ?? '';
+  // Restore this suite's own last-known filter/scenario/view/results (this is what makes
+  // switching suites, refreshing, and back/forward all not clear state) — restoreFromUrl() may
+  // immediately override the scenario/view below with an explicit URL param, since that's a more
+  // specific request than "however I left it."
+  const cached = suiteUiState[name] ?? {};
+  resultsById = cached.resultsById ?? {};
+  const restoredFilter = cached.filterText ?? '';
   document.getElementById('filter-input').value = restoredFilter;
   currentFilter = parseFilter(restoredFilter);
+  activeRequestSubTab = cached.activeRequestSubTab ?? 'body';
 
   document.getElementById('setting-description').value = currentSuite.description ?? '';
   document.getElementById('setting-baseurl').value = currentSuite.baseUrl ?? '';
@@ -323,8 +508,19 @@ async function loadSuite(name) {
   });
 
   renderSharedAssertions();
+
+  isCreatingNew = false;
+  const cachedScenarioId = cached.selectedScenarioId ?? null;
+  selectedScenarioId =
+    cachedScenarioId && currentSuite.scenarios.some((s) => s.id === cachedScenarioId) ? cachedScenarioId : null;
   renderScenarioList();
-  viewMode = 'scenario';
+
+  viewMode = cached.viewMode ?? 'scenario';
+  disposeReadOnlyEditors(activeHistoryEditors);
+  activeHistoryEditors = [];
+  currentRunFile = null;
+  currentRunData = null;
+  showHistorySubView('runs');
   renderCenterPane();
   loadResults();
 }
@@ -354,8 +550,43 @@ document.getElementById('save-settings-button').addEventListener('click', async 
   }
 });
 
+// Resets this suite's session-only view state (selected scenario, filter, live run status dots,
+// which sub-tab/mode was open) back to a blank slate — does not touch the suite's scenarios or
+// its persisted Suite history (those are real files on disk, untouched by any of this).
+document.getElementById('clear-suite-state-button').addEventListener('click', () => {
+  resultsById = {};
+  selectedScenarioId = null;
+  isCreatingNew = false;
+  activeRequestSubTab = 'body';
+  viewMode = 'scenario';
+  currentRunFile = null;
+  currentRunData = null;
+  selectedHistoryScenarioId = null;
+  historyOnlyFailures = false;
+  historyRunFilterText = '';
+  document.getElementById('filter-input').value = '';
+  currentFilter = undefined;
+
+  delete suiteUiState[currentSuiteName];
+  sessionStorage.setItem(SUITE_UI_STATE_KEY, JSON.stringify(suiteUiState));
+
+  renderScenarioList();
+  disposeReadOnlyEditors(activeHistoryEditors);
+  activeHistoryEditors = [];
+  showHistorySubView('runs');
+  renderCenterPane();
+  syncUrl(true);
+  setStatus(`Cleared session state for "${currentSuiteName}" — Suite history is untouched.`);
+});
+
 document.getElementById('new-suite-button').addEventListener('click', async () => {
-  const name = prompt('Suite folder name (letters/numbers/dash/underscore only):');
+  const name = await promptDialog('Suite folder name (letters/numbers/dash/underscore only):', {
+    validate: (value) => {
+      if (!value) return 'Name is required.';
+      if (!/^[a-zA-Z0-9_-]+$/.test(value)) return 'Only letters, numbers, dashes, and underscores are allowed.';
+      return null;
+    },
+  });
   if (!name) return;
   const suite = {
     name,
@@ -372,7 +603,7 @@ document.getElementById('new-suite-button').addEventListener('click', async () =
     await loadSuites(name);
     setStatus(`Created suite "${name}".`);
   } catch (err) {
-    alert(`Failed to create suite: ${err.message}`);
+    setStatus(`Failed to create suite: ${err.message}`, true);
   }
 });
 
@@ -406,6 +637,11 @@ function renderScenarioList() {
   if (!currentSuite || currentSuite.scenarios.length === 0) {
     scenarioList.innerHTML = '';
     emptyState.style.display = 'block';
+    // Always set the full message (not just style.display) — this element is shared with the
+    // "filtered to nothing" case below, so leaving stale text from a previous render was possible
+    // (e.g. filter down to zero, then delete every scenario — the "no scenarios yet" case never
+    // used to reset the message the filter case had set).
+    emptyState.innerHTML = `${EMPTY_STATE_ICON}No scenarios yet — add one above.`;
     return;
   }
 
@@ -413,7 +649,7 @@ function renderScenarioList() {
   if (visible.length === 0) {
     scenarioList.innerHTML = '';
     emptyState.style.display = 'block';
-    emptyState.textContent = 'No scenarios match that filter.';
+    emptyState.innerHTML = `${EMPTY_STATE_ICON}No scenarios match that filter.`;
     return;
   }
   emptyState.style.display = 'none';
@@ -444,31 +680,96 @@ function renderScenarioList() {
   });
 }
 
-function selectScenario(id) {
+function selectScenario(id, { fromUrl = false } = {}) {
   selectedScenarioId = id;
   isCreatingNew = false;
   activeRequestSubTab = 'body';
   viewMode = 'scenario';
   renderScenarioList();
   renderCenterPane();
+  if (!fromUrl) syncUrl(true);
 }
 
 // ---------- Center pane: two modes — scenario detail (Postman-style Request/Response split), or suite history ----------
 
 function renderCenterPane() {
-  document.getElementById('scenario-detail-view').style.display = viewMode === 'scenario' ? 'block' : 'none';
+  // 'flex' (not 'block') so #scenario-detail-view's own flex-column layout can give the
+  // Request/Response split a bounded height to scroll independently within (see autotest.css).
+  document.getElementById('scenario-detail-view').style.display = viewMode === 'scenario' ? 'flex' : 'none';
   document.getElementById('history-view').style.display = viewMode === 'history' ? 'block' : 'none';
   if (viewMode === 'scenario') renderDetail();
   else loadResults();
 }
 
-document.getElementById('history-nav-button').addEventListener('click', () => {
-  viewMode = 'history';
-  renderCenterPane();
-});
-
 function statusBadge(status) {
   return `<span class="badge ${status}">${status}</span>`;
+}
+
+// ---------- Read-only JSON display (Response pane, history) — CodeMirror instead of raw <pre> ----------
+// A textarea marked data-json-viewer, wrapped so its CodeMirror instance can be styled compactly
+// (see .json-viewer in autotest.css) instead of the tall min-height the editable JSON editors use.
+
+function jsonViewerHtml(value) {
+  return `<div class="json-viewer"><textarea data-json-viewer>${escapeHtml(JSON.stringify(value ?? null, null, 2))}</textarea></div>`;
+}
+
+// Finds every data-json-viewer textarea just inserted into `container` and turns each into a
+// read-only, foldable CodeMirror instance. Returns the instances so the caller can dispose them
+// (disposeReadOnlyEditors) before the next render replaces the container's contents — CodeMirror
+// instances aren't cleaned up automatically just by overwriting the DOM around them.
+// CodeMirror measures itself at creation time — if its container is still display:none (which it
+// often is here, since these mount right before/around a view switch), it measures zero height and
+// renders collapsed until something (e.g. a click) forces a remeasure. Callers must ensure the
+// container is already visible before calling this; .refresh() here is a defensive second layer.
+function mountReadOnlyJsonViewers(container) {
+  const editors = Array.from(container.querySelectorAll('textarea[data-json-viewer]')).map(attachReadOnlyJsonViewer);
+  editors.forEach((cm) => cm.refresh());
+  return editors;
+}
+
+function disposeReadOnlyEditors(editors) {
+  editors.forEach((cm) => cm.toTextArea());
+}
+
+// ---------- Asserts breakdown (per logContains/logNotContains string + assertionCode) ----------
+// Shared by the live Response pane (stepResultDetailHtml) and history's scenario detail panel
+// (historyStepDetailHtml) — both consume the same StepResult.asserts shape from lib/runEngine.js.
+
+const ASSERT_TYPE_LABELS = {
+  logContains: 'Log contains',
+  logNotContains: 'Log not contains',
+  assertionCode: 'Assertion code',
+};
+
+function assertIcon(status) {
+  return { pass: '✔', fail: '✖', error: '⚠' }[status] ?? '?';
+}
+
+function assertValueHtml(value) {
+  if (value === null || value === undefined) return '<span class="hint">(none)</span>';
+  return `<code>${escapeHtml(String(value))}</code>`;
+}
+
+function assertsListHtml(asserts) {
+  if (!asserts || asserts.length === 0) return '';
+  return `
+    <h2>Asserts</h2>
+    <table class="asserts-table">
+      <thead><tr><th></th><th>Check</th><th>Expected</th><th>Actual</th></tr></thead>
+      <tbody>
+        ${asserts
+          .map(
+            (a) => `
+          <tr class="assert-row assert-${a.status}">
+            <td>${assertIcon(a.status)}</td>
+            <td>${escapeHtml(ASSERT_TYPE_LABELS[a.type] ?? a.type)}</td>
+            <td>${assertValueHtml(a.expected)}</td>
+            <td>${assertValueHtml(a.actual)}</td>
+          </tr>`
+          )
+          .join('')}
+      </tbody>
+    </table>`;
 }
 
 // Regenerated on every render (the scenario can change or its result can update), so its Delete
@@ -504,8 +805,9 @@ function stepResultDetailHtml(step, withHeading) {
   return `
     ${heading}
     ${step.reason ? `<p class="hint" style="color:var(--fail);">${escapeHtml(step.reason)}</p>` : ''}
+    ${assertsListHtml(step.asserts)}
     <h2 style="margin-top:0;">Body</h2>
-    <pre>${escapeHtml(JSON.stringify(step.response ?? null, null, 2))}</pre>
+    ${jsonViewerHtml(step.response)}
     <h2>Matched log lines</h2>
     <pre>${escapeHtml((step.matchedLogLines ?? []).join('\n') || '(none)')}</pre>`;
 }
@@ -518,6 +820,12 @@ function responsePanelHtml(scenario) {
   if (!result) {
     return '<p class="hint">No run yet for this scenario in this session — click Run on the left, or check Suite history.</p>';
   }
+  return resultDetailHtml(result, scenario);
+}
+
+// Shared by the live Response pane and the scenario-history preview (previewScenarioHistoryEntry)
+// — both are "render this one result's steps," just fed a different result object.
+function resultDetailHtml(result, scenario) {
   if (result.status === 'skipped') {
     return `<p class="hint">⏭ ${escapeHtml(result.reason ?? 'skipped')}</p>`;
   }
@@ -527,7 +835,7 @@ function responsePanelHtml(scenario) {
 
   return `
     <p class="hint" style="margin:0 0 8px;">${steps.length} of ${
-      Array.isArray(scenario.steps) ? scenario.steps.length : steps.length
+      Array.isArray(scenario?.steps) ? scenario.steps.length : steps.length
     } steps ran.</p>
     ${steps
       .map(
@@ -543,6 +851,15 @@ function responsePanelHtml(scenario) {
       .join('')}`;
 }
 
+// Renders the live (most-recent-in-session) result for `scenario` into the Response pane. Its own
+// function so both renderDetail() and "back to latest" (after previewing history) can call it.
+function renderResponsePane(scenario) {
+  disposeReadOnlyEditors(activeResponseEditors);
+  const responseEl = document.getElementById('config-response-content');
+  responseEl.innerHTML = responsePanelHtml(scenario);
+  activeResponseEditors = mountReadOnlyJsonViewers(responseEl);
+}
+
 function showRequestSubTab(tab) {
   activeRequestSubTab = tab;
   document.getElementById('subtab-body').classList.toggle('active', tab === 'body');
@@ -551,6 +868,12 @@ function showRequestSubTab(tab) {
   document.getElementById('subtab-body-panel').style.display = tab === 'body' ? 'block' : 'none';
   document.getElementById('subtab-headers-panel').style.display = tab === 'headers' ? 'block' : 'none';
   document.getElementById('subtab-tests-panel').style.display = tab === 'tests' ? 'block' : 'none';
+  // A CodeMirror instance doesn't notice its container's display toggling on its own — it only
+  // remeasures when told to. Both of these sub-tabs start hidden behind "Body" (whichever isn't
+  // the default), so the first time a user switches to one, its editor is still sized from
+  // whenever it was last (invisibly) measured and renders blank/collapsed until refreshed here.
+  if (tab === 'body') bodyEditor.refresh();
+  if (tab === 'tests') assertionCodeEditor.refresh();
 }
 
 document.getElementById('subtab-body').addEventListener('click', () => showRequestSubTab('body'));
@@ -567,6 +890,7 @@ function renderDetail() {
     configHeaderEl.innerHTML = '';
     configEmptyEl.style.display = 'block';
     configFormEl.style.display = 'none';
+    renderScenarioHistoryPanel(null);
     return;
   }
 
@@ -576,9 +900,107 @@ function renderDetail() {
     ? scenarioHeaderHtml(scenario)
     : '<div class="detail-header"><div><h1>New scenario</h1><p class="hint" style="margin:2px 0 0;">Not saved yet.</p></div></div>';
   loadConfigForm(); // async — populates fields + CodeMirror content once templates/current values resolve
-  document.getElementById('config-response-content').innerHTML = responsePanelHtml(scenario);
+  renderResponsePane(scenario);
   showRequestSubTab(activeRequestSubTab);
+  renderScenarioHistoryPanel(isCreatingNew ? null : scenario); // no history to show for an unsaved draft
 }
+
+// ---------- Right pane: this scenario's own history, at a glance ----------
+// Quick, per-scenario complement to the full "Suite history" drill-down — every past run's result
+// for just the scenario currently open, without navigating away from it. Clicking an entry jumps
+// into the full Suite history view already scoped to that run + scenario.
+
+async function renderScenarioHistoryPanel(scenario) {
+  const panel = document.getElementById('scenario-history-panel');
+  if (!scenario) {
+    panel.style.display = 'none';
+    return;
+  }
+  panel.style.display = 'block';
+  const listEl = document.getElementById('scenario-history-list');
+  const emptyEl = document.getElementById('scenario-history-empty');
+  listEl.innerHTML = '<li class="hint">Loading…</li>';
+  emptyEl.style.display = 'none';
+
+  const history = await api.getScenarioHistory(currentSuiteName, scenario.id);
+  if (selectedScenarioId !== scenario.id) return; // scenario changed while this was in flight
+
+  if (history.length === 0) {
+    listEl.innerHTML = '';
+    emptyEl.style.display = 'block';
+    return;
+  }
+  listEl.innerHTML = history.map((entry) => scenarioHistoryRowHtml(entry, scenario.id)).join('');
+  // Clicking the row itself previews that run's result inline in the Response pane, without
+  // leaving the scenario you're looking at; the small ↗ button is the only thing that navigates
+  // away to the full Suite history view (stopPropagation so it doesn't also trigger the preview).
+  listEl.querySelectorAll('li[data-file]').forEach((row) => {
+    row.addEventListener('click', () => previewScenarioHistoryEntry(row.dataset.file, scenario.id));
+  });
+  listEl.querySelectorAll('[data-open-history-file]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      jumpToScenarioHistoryEntry(btn.dataset.openHistoryFile, btn.dataset.openHistoryId);
+    });
+  });
+}
+
+function scenarioHistoryRowHtml(entry, scenarioId) {
+  return `
+    <li class="clickable" data-file="${escapeHtml(entry.fileName)}" data-id="${escapeHtml(scenarioId)}" title="Preview this run's result">
+      <span class="status-dot ${entry.status}"></span>
+      <span>${formatRunTimestamp(entry.startedAt)}</span>
+      <span class="summary-line">${entry.durationMs != null ? `${entry.durationMs} ms` : ''}</span>
+      <button
+        class="secondary"
+        data-open-history-file="${escapeHtml(entry.fileName)}"
+        data-open-history-id="${escapeHtml(scenarioId)}"
+        title="View in Suite history"
+        style="margin-left:auto; padding:2px 6px;"
+      ><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:middle;"><path d="M7 17 17 7M8 7h9v9"/></svg></button>
+    </li>`;
+}
+
+// Shows this past run's result for the scenario right in the Response pane — no navigation away
+// from the scenario currently open. Guarded against the scenario having changed while the fetch
+// was in flight, same as renderScenarioHistoryPanel.
+async function previewScenarioHistoryEntry(fileName, scenarioId) {
+  const run = await api.getResult(currentSuiteName, fileName);
+  if (scenarioId !== selectedScenarioId) return;
+  const result = run.results.find((r) => r.id === scenarioId);
+  if (!result) return;
+
+  const scenario = currentSuite.scenarios.find((s) => s.id === scenarioId);
+  disposeReadOnlyEditors(activeResponseEditors);
+  const responseEl = document.getElementById('config-response-content');
+  responseEl.innerHTML = `
+    <div class="row" style="justify-content:space-between; margin-bottom:10px;">
+      <span class="hint" style="margin:0;">Showing result from ${formatRunTimestamp(run.startedAt)}</span>
+      <button class="secondary" id="response-back-to-latest">Back to latest</button>
+    </div>
+    ${resultDetailHtml(result, scenario)}`;
+  activeResponseEditors = mountReadOnlyJsonViewers(responseEl);
+  document.getElementById('response-back-to-latest').addEventListener('click', () => renderResponsePane(scenario));
+}
+
+// Jumps straight into Suite history, scoped to the run + scenario that was clicked, instead of
+// making the user re-navigate runs list -> run -> scenario by hand. Only reachable via the ↗
+// button — the row's own click previews inline instead (see previewScenarioHistoryEntry above).
+async function jumpToScenarioHistoryEntry(fileName, scenarioId) {
+  viewMode = 'history';
+  disposeReadOnlyEditors(activeHistoryEditors);
+  activeHistoryEditors = [];
+  showHistorySubView('runs');
+  renderCenterPane();
+  // One user action, one history entry — only the final step pushes (see fromUrl on both calls).
+  await openRunDetail(fileName, { fromUrl: true });
+  openHistoryScenarioDetail(scenarioId, { fromUrl: true });
+  syncUrl(true);
+}
+
+document.getElementById('scenario-history-view-all').addEventListener('click', () => {
+  document.getElementById('history-nav-button').click();
+});
 
 // Event delegation: the header (and its Delete button) is regenerated on every renderDetail(), so
 // bind once on the pane rather than re-binding after each innerHTML replace.
@@ -592,7 +1014,8 @@ document.querySelector('.pane-detail').addEventListener('click', (e) => {
 
 async function deleteScenario(index) {
   const scenario = currentSuite.scenarios[index];
-  if (!confirm(`Delete scenario "${scenario.id}"?`)) return;
+  const ok = await confirmDialog(`Delete scenario "${scenario.id}"?`);
+  if (!ok) return;
   const backup = structuredClone(currentSuite);
   currentSuite.scenarios.splice(index, 1);
   try {
@@ -621,7 +1044,6 @@ document.getElementById('add-scenario-button').addEventListener('click', () => {
 
 document.getElementById('filter-input').addEventListener('input', (e) => {
   currentFilter = parseFilter(e.target.value);
-  saveUiState({ filterText: e.target.value });
   renderScenarioList();
 });
 
@@ -679,6 +1101,8 @@ document.getElementById('run-button').addEventListener('click', async () => {
       renderScenarioList();
     } else if (event.type === 'scenario:done') {
       resultsById[event.result.id] = event.result;
+      snapshotCurrentSuiteUiState(); // persist immediately — a refresh mid-run (or right after)
+                                     // shouldn't lose results just because no suite switch happened
       inFlightScenarioId = null;
       doneCount += 1;
       progressFill.style.width = `${Math.round((doneCount / targets.length) * 100)}%`;
@@ -914,7 +1338,7 @@ function saveActiveStepFromEditor() {
 
 document.getElementById('step-remove-button').addEventListener('click', () => {
   if (stepsDraft.length <= 1) {
-    alert('A scenario needs at least one step. Delete the whole scenario instead if you want to remove it.');
+    setStatus('A scenario needs at least one step. Delete the whole scenario instead if you want to remove it.', true);
     return;
   }
   stepsDraft.splice(activeStepIndex, 1);
@@ -1052,6 +1476,16 @@ document.getElementById('scenario-save').addEventListener('click', async () => {
   }
 });
 
+// Cmd/Ctrl+Enter to save — standard shortcut in Postman/VSCode-like editors, works from anywhere
+// in the scenario form including inside a CodeMirror instance (keydown still bubbles to document).
+document.addEventListener('keydown', (e) => {
+  if (!(e.metaKey || e.ctrlKey) || e.key !== 'Enter') return;
+  if (viewMode !== 'scenario') return;
+  if (document.getElementById('config-form').style.display === 'none') return;
+  e.preventDefault();
+  document.getElementById('scenario-save').click();
+});
+
 // ---------- Shared-assertion snippet editor (inline in the right pane, was a full-screen overlay) ----------
 
 let editingSnippetName = null;
@@ -1094,45 +1528,32 @@ document.getElementById('snippet-save').addEventListener('click', async () => {
 });
 
 // ---------- Right pane: History ----------
+// 2 levels, one visible at a time (historySubView): runs list -> one run's scenario table.
+// Selecting a scenario within a run doesn't navigate anywhere — its detail pops up as a panel to
+// the right of the table (see openHistoryScenarioDetail), table staying visible throughout.
+// Replaces the old behavior of dumping every scenario's full detail inline under the clicked run row.
 
-function scenarioResultDetailHtml(result) {
-  return `
-    <div class="panel" style="margin-bottom:10px;">
-      <div class="row" style="justify-content: space-between;">
-        <strong>${result.id}</strong> ${statusBadge(result.status)}
-        <span class="summary-line">${result.durationMs != null ? `${result.durationMs} ms` : ''}</span>
-      </div>
-      <p class="hint" style="margin:6px 0;">${result.description ?? ''}</p>
-      ${result.reason ? `<p class="hint" style="color:var(--fail);">${escapeHtml(result.reason)}</p>` : ''}
-      <h2>Request</h2>
-      <pre>${escapeHtml(JSON.stringify(result.request ?? null, null, 2))}</pre>
-      <h2>Response</h2>
-      <pre>${escapeHtml(JSON.stringify(result.response ?? null, null, 2))}</pre>
-      <h2>Matched log lines</h2>
-      <pre>${escapeHtml((result.matchedLogLines ?? []).join('\n') || '(none)')}</pre>
-    </div>`;
+function showHistorySubView(sub) {
+  historySubView = sub;
+  document.getElementById('history-runs-level').style.display = sub === 'runs' ? 'block' : 'none';
+  // 'flex' (not 'block') so #history-run-level's flex-column layout can give the table/detail
+  // split a bounded height to scroll independently within (see autotest.css).
+  document.getElementById('history-run-level').style.display = sub === 'run' ? 'flex' : 'none';
 }
 
-async function toggleRunDetail(fileName) {
-  const detailRowId = `run-detail-${fileName}`;
-  const existing = document.getElementById(detailRowId);
-  if (existing) {
-    existing.remove();
-    return;
-  }
-  document.querySelectorAll('#runs-body .detail-row').forEach((el) => el.remove());
+document.getElementById('history-nav-button').addEventListener('click', () => {
+  viewMode = 'history';
+  currentRunFile = null;
+  currentRunData = null;
+  selectedHistoryScenarioId = null;
+  disposeReadOnlyEditors(activeHistoryEditors);
+  activeHistoryEditors = [];
+  showHistorySubView('runs');
+  renderCenterPane();
+  syncUrl(true);
+});
 
-  const run = await api.getResult(currentSuiteName, fileName);
-  const row = document.createElement('tr');
-  row.id = detailRowId;
-  row.className = 'detail-row';
-  const cell = document.createElement('td');
-  cell.colSpan = 5;
-  cell.innerHTML = run.results.map(scenarioResultDetailHtml).join('');
-  row.appendChild(cell);
-
-  document.querySelector(`#runs-body tr[data-file="${fileName}"]`).after(row);
-}
+// ---------- Level 1: every past run ----------
 
 function formatRunTimestamp(iso) {
   return new Date(iso).toLocaleString(undefined, {
@@ -1168,10 +1589,170 @@ async function loadResults() {
   runsEmptyState.style.display = 'none';
   runsBody.innerHTML = runs.map(runRowHtml).join('');
   runsBody.querySelectorAll('tr[data-file]').forEach((row) => {
-    row.addEventListener('click', () => toggleRunDetail(row.dataset.file));
+    row.addEventListener('click', () => openRunDetail(row.dataset.file));
   });
 }
 
+// ---------- Level 2: one run's scenario list (compact rows — id/description/status/duration only) ----------
+
+async function openRunDetail(fileName, { fromUrl = false } = {}) {
+  currentRunFile = fileName;
+  currentRunData = await api.getResult(currentSuiteName, fileName);
+  historyOnlyFailures = false;
+  historyRunFilterText = '';
+  document.getElementById('history-run-filter').value = '';
+  document.getElementById('history-only-failures').checked = false;
+  closeHistoryScenarioPanel();
+  renderRunSummary();
+  renderHistoryScenarioList();
+  showHistorySubView('run');
+  if (!fromUrl) syncUrl(true);
+}
+
+function renderRunSummary() {
+  const run = currentRunData;
+  const counts = {};
+  run.results.forEach((r) => { counts[r.status] = (counts[r.status] ?? 0) + 1; });
+  document.getElementById('history-run-summary').textContent =
+    `${formatRunTimestamp(run.startedAt)} — ${run.results.length} total, ${counts.pass ?? 0} pass, ` +
+    `${counts.fail ?? 0} fail, ${counts.error ?? 0} error, ${counts.skipped ?? 0} skipped`;
+}
+
+function historyScenarioRowHtml(result) {
+  const selected = result.id === selectedHistoryScenarioId ? ' selected' : '';
+  return `
+    <tr class="clickable${selected}" data-id="${escapeHtml(result.id)}">
+      <td class="scenario-id-cell"><span class="status-dot ${result.status}"></span>${escapeHtml(result.id)}</td>
+      <td>${escapeHtml(result.description ?? '')}</td>
+      <td>${statusBadge(result.status)}</td>
+      <td>${result.durationMs != null ? `${result.durationMs} ms` : ''}</td>
+    </tr>`;
+}
+
+function renderHistoryScenarioList() {
+  const listEl = document.getElementById('history-scenario-list');
+  const emptyEl = document.getElementById('history-run-empty-state');
+  const filter = parseFilter(historyRunFilterText);
+  const visible = currentRunData.results.filter((r) => {
+    if (!matchesFilter(r.id, filter)) return false;
+    if (historyOnlyFailures && r.status !== 'fail' && r.status !== 'error') return false;
+    return true;
+  });
+  if (visible.length === 0) {
+    listEl.innerHTML = '';
+    emptyEl.style.display = 'block';
+    return;
+  }
+  emptyEl.style.display = 'none';
+  listEl.innerHTML = visible.map(historyScenarioRowHtml).join('');
+  listEl.querySelectorAll('[data-id]').forEach((row) => {
+    row.addEventListener('click', () => openHistoryScenarioDetail(row.dataset.id));
+  });
+}
+
+document.getElementById('history-run-filter').addEventListener('input', (e) => {
+  historyRunFilterText = e.target.value;
+  renderHistoryScenarioList();
+});
+
+document.getElementById('history-only-failures').addEventListener('change', (e) => {
+  historyOnlyFailures = e.target.checked;
+  renderHistoryScenarioList();
+});
+
+document.getElementById('history-back-to-runs').addEventListener('click', () => {
+  currentRunFile = null;
+  currentRunData = null;
+  selectedHistoryScenarioId = null;
+  disposeReadOnlyEditors(activeHistoryEditors);
+  activeHistoryEditors = [];
+  showHistorySubView('runs');
+  syncUrl(true);
+});
+
+// ---------- Detail panel: one historical scenario, popped up beside the table ----------
+// Mirrors stepResultDetailHtml/responsePanelHtml's single-vs-multi-step timeline shape, but shows
+// Request *and* Response per step (history has no separate Request pane to lean on) and is always
+// read-only.
+
+function historyStepDetailHtml(step, withHeading) {
+  const heading = withHeading
+    ? `<p class="row"><span>${statusBadge(step.status)}</span><span class="summary-line">${step.durationMs != null ? `${step.durationMs} ms` : ''}</span></p>`
+    : '';
+  return `
+    ${heading}
+    ${step.reason ? `<p class="hint" style="color:var(--fail);">${escapeHtml(step.reason)}</p>` : ''}
+    ${assertsListHtml(step.asserts)}
+    <h2 style="margin-top:0;">Request</h2>
+    ${jsonViewerHtml(step.request)}
+    <h2>Response</h2>
+    ${jsonViewerHtml(step.response)}
+    <h2>Matched log lines</h2>
+    <pre>${escapeHtml((step.matchedLogLines ?? []).join('\n') || '(none)')}</pre>`;
+}
+
+function historyScenarioDetailHtml(result) {
+  if (result.status === 'skipped') {
+    return `<p class="hint">⏭ ${escapeHtml(result.reason ?? 'skipped')}</p>`;
+  }
+
+  const steps = result.steps?.length ? result.steps : [{ ...result, name: null }];
+  if (steps.length === 1) return historyStepDetailHtml(steps[0], false);
+
+  return `
+    <p class="hint" style="margin:0 0 8px;">${steps.length} step(s) ran.</p>
+    ${steps
+      .map(
+        (step, i) => `
+      <div class="step-timeline-item">
+        <p class="row" style="justify-content:space-between;">
+          <strong>${escapeHtml(step.name || `Step ${i + 1}`)}</strong>
+          <span class="row">${statusBadge(step.status)}<span class="summary-line">${step.durationMs != null ? `${step.durationMs} ms` : ''}</span></span>
+        </p>
+        ${historyStepDetailHtml(step, false)}
+      </div>`
+      )
+      .join('')}`;
+}
+
+function openHistoryScenarioDetail(id, { fromUrl = false } = {}) {
+  selectedHistoryScenarioId = id;
+  const result = currentRunData.results.find((r) => r.id === id);
+  renderHistoryScenarioList(); // re-render so the clicked row picks up the .selected highlight
+
+  document.getElementById('history-scenario-title').textContent = result.id;
+  document.getElementById('history-scenario-desc').textContent = result.description ?? '';
+  document.getElementById('history-scenario-badges').innerHTML =
+    statusBadge(result.status) +
+    (result.durationMs != null ? `<span class="summary-line">${result.durationMs} ms</span>` : '');
+
+  disposeReadOnlyEditors(activeHistoryEditors);
+  const detailEl = document.getElementById('history-scenario-detail');
+  detailEl.innerHTML = historyScenarioDetailHtml(result);
+
+  // Must show the panel *before* mounting CodeMirror — it measures itself at creation time, and a
+  // still-hidden container makes it measure zero height/gutter width (collapsed, overlapping line
+  // numbers) until something forces a remeasure.
+  document.getElementById('history-run-split').classList.add('has-detail');
+  document.getElementById('history-scenario-panel').style.display = 'block';
+  activeHistoryEditors = mountReadOnlyJsonViewers(detailEl);
+  if (!fromUrl) syncUrl(true);
+}
+
+function closeHistoryScenarioPanel() {
+  selectedHistoryScenarioId = null;
+  disposeReadOnlyEditors(activeHistoryEditors);
+  activeHistoryEditors = [];
+  document.getElementById('history-run-split').classList.remove('has-detail');
+  document.getElementById('history-scenario-panel').style.display = 'none';
+}
+
+document.getElementById('history-scenario-close').addEventListener('click', () => {
+  closeHistoryScenarioPanel();
+  renderHistoryScenarioList(); // drop the .selected highlight on the now-closed row
+  syncUrl(true);
+});
+
 // ---------- Init ----------
 
-loadSuites();
+restoreFromUrl();
