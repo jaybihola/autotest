@@ -13,8 +13,7 @@ function validScenario(overrides = {}) {
       overrides: { status: 'baseline' },
     },
     expect: {
-      logNotContains: ['validation failed'],
-      timeoutMs: 3000,
+      assertionCode: "await assert.logNotContains('validation failed', { timeoutMs: 3000 });",
     },
     ...overrides,
   };
@@ -49,13 +48,31 @@ test('validateSuite rejects duplicate scenario ids', () => {
 test('validateScenario accepts a setup-only scenario with no assertion mechanism', () => {
   // e.g. a scenario that only exists to establish state (session, order) another scenario needs —
   // fires its request, checks nothing. Valid on purpose; the UI is what flags it as "setup".
-  const scenario = validScenario({ expect: { timeoutMs: 3000 } });
+  const scenario = validScenario({ expect: {} });
   assert.deepEqual(validateScenario(scenario, 0), []);
 });
 
+test('validateScenario rejects the retired per-step timeoutMs field', () => {
+  const scenario = validScenario({ expect: { timeoutMs: 3000 } });
+  const errors = validateScenario(scenario, 0);
+  assert.ok(errors.some((e) => e.includes('no longer supported') && e.includes('defaultTimeoutMs')));
+});
+
 test('validateScenario accepts assertionCode-only expect', () => {
-  const scenario = validScenario({ expect: { assertionCode: 'return true;' } });
+  const scenario = validScenario({ expect: { assertionCode: 'assert(response.status).toBe(200);' } });
   assert.deepEqual(validateScenario(scenario, 0), []);
+});
+
+test('validateScenario rejects the retired logContains/logNotContains fields', () => {
+  const scenario = validScenario({ expect: { logContains: ['done'] } });
+  const errors = validateScenario(scenario, 0);
+  assert.ok(errors.some((e) => e.includes('no longer supported') && e.includes('assert.logContains')));
+});
+
+test('validateScenario rejects logNotContains too', () => {
+  const scenario = validScenario({ expect: { logNotContains: ['error'] } });
+  const errors = validateScenario(scenario, 0);
+  assert.ok(errors.some((e) => e.includes('no longer supported')));
 });
 
 test('validateSuite accepts sharedAssertions as a string map', () => {
@@ -93,7 +110,7 @@ function stepScenario(overrides = {}) {
       {
         name: 'second',
         request: { method: 'POST', path: '/example', template: 'example-base.json', overrides: { status: '${vars.token}' } },
-        expect: { logContains: ['done'] },
+        expect: { assertionCode: "await assert.logContains('done');" },
       },
     ],
     ...overrides,

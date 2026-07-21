@@ -1,6 +1,6 @@
 {
   "name": "postman-echo-headers",
-  "description": "Demo suite against the public https://postman-echo.com echo service — demonstrates suite-level default headers, per-scenario header overrides, and query-string/body echoing. No local service or log file required; every scenario verifies the response via assertionCode. logFile below is a harmless scratch path, unused by any scenario.",
+  "description": "Demo suite against the public https://postman-echo.com echo service — demonstrates suite-level default headers, per-scenario header overrides, and query-string/body echoing. No local service or log file required; every scenario verifies the response via assertionCode's assert(...) calls. logFile below is a harmless scratch path, unused by any scenario.",
   "baseUrl": "https://postman-echo.com",
   "logFile": "/tmp/autotest-postman-echo-headers.log",
   "defaultTimeoutMs": 5000,
@@ -17,7 +17,7 @@
         "body": {}
       },
       "expect": {
-        "assertionCode": "return response.status === 200 && response.body.args.foo === 'bar';"
+        "assertionCode": "assert(response.status).toBe(200);\nassert(response.body.args.foo).toBe('bar');"
       }
     },
     {
@@ -29,7 +29,7 @@
         "body": {}
       },
       "expect": {
-        "assertionCode": "return response.body.headers['x-suite-header'] === 'autotest-demo';"
+        "assertionCode": "assert(response.body.headers['x-suite-header']).toBe('autotest-demo');"
       }
     },
     {
@@ -42,7 +42,7 @@
         "headers": { "X-Suite-Header": "scenario-override" }
       },
       "expect": {
-        "assertionCode": "return response.body.headers['x-suite-header'] === 'scenario-override';"
+        "assertionCode": "assert(response.body.headers['x-suite-header']).toBe('scenario-override');"
       }
     },
     {
@@ -55,7 +55,7 @@
         "overrides": { "note": "hello from autotest" }
       },
       "expect": {
-        "assertionCode": "return response.status === 200 && response.body.json.note === 'hello from autotest';"
+        "assertionCode": "assert(response.status).toBe(200);\nassert(response.body.json.note).toBe('hello from autotest');"
       }
     }
   ]

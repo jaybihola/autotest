@@ -14,7 +14,7 @@
         "overrides": { "status": "baseline" }
       },
       "expect": {
-        "logNotContains": ["validation failed"]
+        "assertionCode": "await assert.logNotContains('validation failed');"
       }
     }
   ]

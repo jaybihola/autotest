@@ -14,12 +14,12 @@
         "body": {}
       },
       "expect": {
-        "assertionCode": "return response.status === 200 && response.body.id === 1 && typeof response.body.title === 'string';"
+        "assertionCode": "assert(response.status).toBe(200);\nassert(response.body.id).toBe(1);\nassert(typeof response.body.title).toBe('string');"
       }
     },
     {
       "id": "JP-02",
-      "description": "GET /posts/2 — a 'setup' scenario: fires the request, asserts nothing. Shown here purely to demonstrate the feature (a scenario with no logContains/logNotContains/assertionCode is valid, e.g. for a warm-up call or establishing state a later scenario depends on).",
+      "description": "GET /posts/2 — a 'setup' scenario: fires the request, asserts nothing. Shown here purely to demonstrate the feature (a scenario with no assertionCode is valid, e.g. for a warm-up call or establishing state a later scenario depends on).",
       "request": {
         "method": "GET",
         "path": "/posts/2",
@@ -36,7 +36,7 @@
         "template": "create-post.json"
       },
       "expect": {
-        "assertionCode": "return response.status === 201 && response.body.title === 'Hello from autotest';"
+        "assertionCode": "assert(response.status).toBe(201);\nassert(response.body.title).toBe('Hello from autotest');"
       }
     },
     {
@@ -49,7 +49,7 @@
         "template": "update-post.json"
       },
       "expect": {
-        "assertionCode": "return response.status === 200 && response.body.id === 1;"
+        "assertionCode": "assert(response.status).toBe(200);\nassert(response.body.id).toBe(1);"
       }
     }
   ]

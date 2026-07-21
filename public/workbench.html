@@ -103,36 +103,57 @@
                     "setup" scenario (e.g. establishing state another scenario depends on), but it
                     won't be flagged pass/fail beyond the request itself succeeding.
                   </p>
-                  <div class="row">
-                    <label style="flex:1;">Log must contain (all of)
-                      <div class="tag-list" id="modal-logcontains"></div>
-                    </label>
-                    <label style="flex:1;">Log must NOT contain (any of)
-                      <div class="tag-list" id="modal-lognotcontains"></div>
-                    </label>
-                  </div>
-                  <label style="max-width:160px;">Timeout (ms)<input type="number" id="modal-timeout" /></label>
-                  <label>Assertion code (optional) — return true/false. Type <code>shared.</code> for autocomplete, or press Ctrl-Space.
-                    <textarea id="modal-assertion-code" rows="6"></textarea>
+                  <label>
+                    <span>Assertion code (optional) — see API reference below for the full syntax. Type <code>assert.</code>/<code>shared.</code> for autocomplete, or press Ctrl-Space.</span>
+                    <textarea id="modal-assertion-code" rows="8"></textarea>
                   </label>
                   <details class="api-reference">
-                    <summary>Assertion API reference</summary>
+                    <summary>API reference</summary>
                     <div class="api-reference-body">
-                      <table class="api-scope-table">
-                        <thead><tr><th>In scope</th><th>Shape</th><th>Description</th></tr></thead>
-                        <tbody>
-                          <tr><td><code>request</code></td><td><code>{ method, url, body, headers }</code></td><td>Exactly what was sent.</td></tr>
-                          <tr><td><code>response</code></td><td><code>{ status, body }</code></td><td>Parsed JSON if possible, else raw text.</td></tr>
-                          <tr><td><code>matchedLogLines</code></td><td><code>string[]</code></td><td>New log lines seen while waiting (empty if <code>logContains</code>/<code>logNotContains</code> weren't set).</td></tr>
-                          <tr><td><code>steps</code></td><td><code>Array&lt;{ request, response, matchedLogLines }&gt;</code></td><td>Every earlier step in this scenario, in order (empty for the first/only step).</td></tr>
-                          <tr><td><code>shared</code></td><td><code>{ name(...) → boolean }</code></td><td>Every shared assertion defined in this suite's settings, callable directly.</td></tr>
-                        </tbody>
-                      </table>
-                      <p class="hint" style="margin:10px 0 4px;">Return <code>true</code> to pass, <code>false</code> to fail. Throwing counts as an error (not a fail).</p>
-                      <pre><code>return response.status === 200 &amp;&amp; response.body.status === 'baseline';</code></pre>
-                      <p class="hint" style="margin:10px 0 4px;">Calling a shared assertion:</p>
-                      <pre><code>return shared.checkBothStatusesOnSameLine(request, response, matchedLogLines);</code></pre>
-                      <p class="hint" id="modal-shared-list" style="margin-top:10px;"></p>
+                      <div class="api-ref-header">
+                        <strong>Assertion API</strong>
+                        <button type="button" class="secondary" data-close-api-reference title="Close">
+                          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                        </button>
+                      </div>
+
+                      <div class="api-ref-section">
+                        <h2 style="margin-top:0;">Scope</h2>
+                        <div class="chip-row">
+                          <code>request</code><code>response</code><code>matchedLogLines</code><code>steps</code><code>assert</code><code>shared</code>
+                        </div>
+                      </div>
+
+                      <div class="api-ref-section">
+                        <h2>Values</h2>
+                        <pre><code>assert(response.status).toBe(200);
+assert(response.body.name, 'name field').toContain('foo');
+assert(response.status).not.toBe(500);</code></pre>
+                        <div class="chip-row">
+                          <code>toBe</code><code>toEqual</code><code>toContain</code><code>toHaveLength</code><code>toBeDefined</code><code>toBeUndefined</code><code>toBeNull</code><code>toBeTruthy</code><code>toBeFalsy</code><code>toBeGreaterThan(OrEqual)</code><code>toBeLessThan(OrEqual)</code><code>toMatch</code><code>toBeOneOf</code>
+                        </div>
+                        <p class="hint" style="margin:6px 0 0;">Check label auto-captures the expression's source (e.g. "response.status") — pass a 2nd arg to override for a long/computed one. Never throws on failure, so later checks still run; a thrown bug halts the rest and errors the step.</p>
+                      </div>
+
+                      <div class="api-ref-section">
+                        <h2>Logs (async — must await)</h2>
+                        <pre><code>await assert.logContains('order created');
+await assert.logNotContains('ERROR');
+await assert.logContainsAny(['A', 'B']);</code></pre>
+                        <p class="hint" style="margin:6px 0 0;">Each independently scoped to "since this request" — no call-ordering requirement. 2nd arg <code>{ timeoutMs, label }</code> overrides the suite default / Check label.</p>
+                      </div>
+
+                      <div class="api-ref-section">
+                        <h2>AND / OR</h2>
+                        <p class="hint" style="margin:0 0 6px;"><strong>AND</strong>: just write multiple calls, all must pass. <strong>OR</strong> on values: one labeled boolean expression. <strong>OR</strong> on logs: use <code>logContainsAny</code> (independently OR-ing two <code>logContains</code> calls would show a false "fail").</p>
+                        <pre><code>assert(a === 1 || b === 2, 'a is 1 or b is 2').toBe(true);</code></pre>
+                      </div>
+
+                      <div class="api-ref-section">
+                        <h2>Shared assertions</h2>
+                        <pre><code>await shared.checkBothStatusesOnSameLine(request, response, matchedLogLines);</code></pre>
+                        <p class="hint" id="modal-shared-list" style="margin:6px 0 0;"></p>
+                      </div>
                     </div>
                   </details>
                 </div>
@@ -206,7 +227,8 @@
                     <div id="setting-headers"></div>
                     <button type="button" id="add-header-row" class="secondary" style="align-self:flex-start;">+ add header</button>
                   </label>
-                  <label>Shared assertions (reusable functions — call as <code>shared.&lt;name&gt;(request, response, matchedLogLines)</code> from any scenario's assertion code)
+                  <label>
+                    <span>Shared assertions (reusable functions — call as <code>shared.&lt;name&gt;(request, response, matchedLogLines)</code> from any scenario's assertion code)</span>
                     <div id="shared-assertions-list"></div>
                     <button type="button" id="add-shared-assertion-button" class="secondary" style="align-self:flex-start;">+ add shared assertion</button>
                   </label>
