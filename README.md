@@ -132,6 +132,16 @@ Or `npm run dev` and open `http://localhost:4600` — same three suites, same re
    - Don't need a shared template for this one scenario? Set `request.body` (a literal full JSON body)
      instead of `template`/`overrides`. A scenario needs exactly one of the two — the Workbench's
      template dropdown has a "(no template)" option that switches to this mode.
+   - Don't have a template file yet? The Workbench's template dropdown has a **"+ New
+     template…"** option — it creates `templates/<name>.json`, seeded from whatever's currently in
+     the Body editor, and switches the scenario/step to use it. **Save as template** (next to Reset
+     to template) pushes the Body editor's current content back into the template's own stored file
+     — the other direction, for updating a template's base content later (affects every
+     scenario/step using it).
+   - The suite's own detail page also has a **Templates** section (next to Shared assertions):
+     lists every template in the suite, with **+ add template** (name it, then edit its JSON) and
+     per-template **Edit**/**Delete** — for managing templates directly, not just from inside one
+     scenario's editor.
    - `expect` can be empty — that's a **setup scenario** (fires the request, checks nothing; e.g. to
      establish state another scenario depends on), not a real test. The Workbench flags these with a
      "setup" badge so they're not mistaken for tests that quietly checked nothing.
@@ -238,6 +248,48 @@ id/glob (`--filter`) auto-includes any scenario a filtered-in scenario transitiv
 narrow filter can't accidentally skip a dependency the target scenario actually needs.
 
 Dependency cycles are rejected at validation time, before any request fires.
+
+## CSV import (scaffolding only)
+
+For bulk-adding scenarios from a spreadsheet export (Jira, TestRail, Excel, ...), both the CLI and the
+Workbench can turn a CSV into scaffold scenarios — enough to run against, not a finished scenario.
+**Only `id`/`description`/`request.method`/`request.path`/`expect.assertionCode` are set.** The request
+body is always `{}` and everything else a scenario can have (headers, template, overrides, `dependsOn`,
+`skip`) is left unset for you to fill in by hand afterward.
+
+Columns (any order; only `id`/`url` are required):
+
+| column        | maps to                              | notes                                                             |
+|---------------|---------------------------------------|--------------------------------------------------------------------|
+| `id`          | `id`                                   | must be letters/digits/dash/underscore (it becomes a filename)     |
+| `name`        | `description`                          | combined as `"name — description"` if both are given               |
+| `description` | `description`                          | falls back to whichever of name/description is present, then `id`  |
+| `url`         | `request.path`                         | required                                                            |
+| `method`      | `request.method`                       | defaults to `POST` if blank/missing                                 |
+| `asserts`     | `expect.assertionCode`                 | `field=value;field2=value2` → one `assert(response.<field>).toBe(<value>);` line per pair. Numbers/`true`/`false` are emitted as literals; anything else is quoted as a string. Blank/missing → no assertion code (a valid "setup" scenario). |
+
+```csv
+id,name,description,url,method,asserts
+TC-01,Get post,fetches the seeded post,/posts/1,GET,status=200;body.id=1
+TC-02,Create post,,/posts,POST,status=201
+```
+
+CLI:
+
+```bash
+node bin/import-csv.js --suite jsonplaceholder-crud --file cases.csv           # skips ids that already exist
+node bin/import-csv.js --suite jsonplaceholder-crud --file cases.csv --overwrite  # replaces them instead
+```
+
+Workbench: the suite detail pane's **Import CSV…** button opens a full-screen flow. Paste CSV text (or
+click **Choose file…**) and it's parsed into an editable table immediately — every cell is a plain input,
+so a typo or a field the source spreadsheet got wrong can be fixed right there before anything is
+imported. **+ add row** appends a blank row by hand; **✕** removes one. **Overwrite existing IDs** lives
+in the flow's footer next to **Import** — unchecked (the default), a row whose id already exists in the
+suite is skipped rather than overwritten.
+
+Either path (CLI or Workbench) reports every row it couldn't convert (missing `id`/`url`, an id with an
+unsafe character, a malformed `asserts` pair) without failing the rows it could.
 
 ## Project layout
 

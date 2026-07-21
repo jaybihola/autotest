@@ -66,6 +66,7 @@ let activeHistoryEditors = [];
 const bodyEditor = attachJsonEditor(document.getElementById('modal-body'));
 const assertionCodeEditor = attachJsEditor(document.getElementById('modal-assertion-code'));
 const snippetCodeEditor = attachJsEditor(document.getElementById('snippet-code'));
+const templateEditor = attachJsonEditor(document.getElementById('template-editor-body'));
 
 const getSharedNames = () => Object.keys(currentSuite?.sharedAssertions ?? {});
 attachAssertionAutocomplete(assertionCodeEditor, getSharedNames);
@@ -830,8 +831,130 @@ function renderSuiteDetailTab() {
     valuePlaceholder: 'Value',
   });
 
+  renderTemplatesList();
   renderSharedAssertions();
   renderScenarioList();
+}
+
+// ---------- Templates (suite-scoped, real files under templates/ — not part of currentSuite) ----------
+
+let editingTemplateName = null;
+
+function renderTemplatesList() {
+  const container = document.getElementById('templates-list');
+  if (templateNames.length === 0) {
+    container.innerHTML = '<p class="hint" style="margin:4px 0;">None yet.</p>';
+    return;
+  }
+  container.innerHTML = templateNames
+    .map(
+      (name) => `
+      <div class="row" data-template="${escapeHtml(name)}">
+        <span class="tag">${escapeHtml(name)}</span>
+        <button class="secondary" data-edit-template="${escapeHtml(name)}">Edit</button>
+        <button class="danger" data-delete-template="${escapeHtml(name)}">Delete</button>
+      </div>`
+    )
+    .join('');
+  container.querySelectorAll('[data-edit-template]').forEach((btn) => {
+    btn.addEventListener('click', () => openTemplateEditor(btn.dataset.editTemplate));
+  });
+  container.querySelectorAll('[data-delete-template]').forEach((btn) => {
+    btn.addEventListener('click', () => deleteTemplate(btn.dataset.deleteTemplate));
+  });
+}
+
+async function openTemplateEditor(name) {
+  const errorEl = document.getElementById('template-error');
+  errorEl.textContent = '';
+  let content;
+  try {
+    content = await api.getTemplate(currentSuiteName, name);
+  } catch (err) {
+    setStatus(`Failed to load template "${name}": ${err.message}`, true);
+    return;
+  }
+  editingTemplateName = name;
+  document.getElementById('template-editor-title').textContent = `Template: ${name}`;
+  templateEditor.setValue(JSON.stringify(content, null, 2));
+  document.getElementById('template-editor').style.display = 'block';
+  workbenchGrid.classList.remove('right-collapsed');
+  workbenchGrid.classList.add('snippet-expanded'); // reuses the shared-assertion editor's "widen the right pane" treatment
+  templateEditor.refresh();
+  templateEditor.focus();
+}
+
+function closeTemplateEditor() {
+  editingTemplateName = null;
+  document.getElementById('template-editor').style.display = 'none';
+  workbenchGrid.classList.remove('snippet-expanded');
+}
+
+document.getElementById('template-cancel').addEventListener('click', closeTemplateEditor);
+
+document.getElementById('template-save').addEventListener('click', async () => {
+  const errorEl = document.getElementById('template-error');
+  let content;
+  try {
+    content = JSON.parse(templateEditor.getValue());
+  } catch (err) {
+    errorEl.textContent = `Not valid JSON: ${err.message}`;
+    return;
+  }
+  if (typeof content !== 'object' || content === null || Array.isArray(content)) {
+    errorEl.textContent = 'Template body must be a JSON object.';
+    return;
+  }
+  try {
+    await api.saveTemplate(currentSuiteName, editingTemplateName, content);
+    errorEl.textContent = '';
+    setStatus(`Saved template "${editingTemplateName}".`);
+    closeTemplateEditor();
+  } catch (err) {
+    errorEl.textContent = err.body?.error ?? err.message;
+  }
+});
+
+document.getElementById('add-template-button').addEventListener('click', async () => {
+  const name = await promptDialog('New template name (saved as templates/<name>.json):', {
+    validate: (value) => {
+      if (!value) return 'Name is required.';
+      if (!/^[a-zA-Z0-9_-]+$/.test(value)) return 'Only letters, numbers, dashes, and underscores are allowed.';
+      if (templateNames.includes(`${value}.json`)) return `"${value}.json" already exists.`;
+      return null;
+    },
+  });
+  if (!name) return;
+  const fileName = `${name}.json`;
+  try {
+    await api.saveTemplate(currentSuiteName, fileName, {});
+  } catch (err) {
+    setStatus(`Failed to create template: ${err.message}`, true);
+    return;
+  }
+  templateNames = [...templateNames, fileName].sort();
+  const cached = suiteDataCache[currentSuiteName];
+  if (cached) cached.templateNames = templateNames;
+  renderTemplatesList();
+  openTemplateEditor(fileName);
+});
+
+async function deleteTemplate(name) {
+  const ok = await confirmDialog(
+    `Delete template "${name}"? Any scenario/step referencing it will start failing at run time with "template not found".`
+  );
+  if (!ok) return;
+  try {
+    await api.deleteTemplate(currentSuiteName, name);
+    templateNames = templateNames.filter((t) => t !== name);
+    const cached = suiteDataCache[currentSuiteName];
+    if (cached) cached.templateNames = templateNames;
+    renderTemplatesList();
+    if (editingTemplateName === name) closeTemplateEditor();
+    setStatus(`Deleted template "${name}".`);
+  } catch (err) {
+    setStatus(`Failed to delete: ${err.message}`, true);
+  }
 }
 
 function renderSharedAssertions() {
@@ -998,6 +1121,197 @@ document.getElementById('add-scenario-button').addEventListener('click', () => {
   isCreatingNew = true;
   activeRequestSubTab = 'body';
   renderDetailInline();
+});
+
+// ============================================================================
+// CSV import — full-screen flow: paste (or choose a file) -> parsed into an editable table (every
+// cell is a plain <input>, so a typo or a field the source spreadsheet got wrong can be fixed right
+// there) -> Import. See public/js/csvImport.js (a hand-synced mirror of lib/csvImport.js, since this
+// file loads as a classic script, not an ES module) for parseCsv/csvRowsToRecords/
+// csvRecordToScenario, reused directly here rather than going through its importCsv(text)
+// convenience wrapper — the table needs the intermediate per-row records, not just the final
+// scenarios, so it has something to render/edit before conversion.
+// ============================================================================
+
+const CSV_IMPORT_COLUMNS = ['id', 'name', 'description', 'url', 'method', 'asserts'];
+let csvImportRecords = []; // [{id, name, description, url, method, asserts}] — the editable table's backing data
+
+document.getElementById('import-csv-button').addEventListener('click', () => {
+  document.getElementById('csv-import-paste-area').value = '';
+  csvImportRecords = [];
+  document.getElementById('csv-import-overwrite').checked = false;
+  document.getElementById('csv-import-errors').style.display = 'none';
+  document.getElementById('csv-import-table-step').style.display = 'none';
+  document.getElementById('csv-import-paste-step').style.display = 'block';
+  document.getElementById('csv-import-overlay').style.display = 'flex';
+});
+
+function closeCsvImportOverlay() {
+  document.getElementById('csv-import-overlay').style.display = 'none';
+}
+document.getElementById('csv-import-close').addEventListener('click', closeCsvImportOverlay);
+document.getElementById('csv-import-cancel').addEventListener('click', closeCsvImportOverlay);
+
+function showCsvImportError(message) {
+  const el = document.getElementById('csv-import-errors');
+  el.textContent = message;
+  el.style.display = 'block';
+}
+
+// Parses CSV text into csvImportRecords and switches from the paste step to the table step. Called
+// automatically on paste (see the paste-area's 'paste' listener below), on file selection, and via
+// the explicit "Load" button (for anyone who typed/edited the raw text instead of pasting).
+function parseAndShowCsvTable(text) {
+  const records = csvRowsToRecords(parseCsv(text));
+  if (records.length === 0) {
+    showCsvImportError('No rows found — check the CSV has a header row plus at least one data row.');
+    return;
+  }
+  csvImportRecords = records.map((r) => {
+    const record = {};
+    CSV_IMPORT_COLUMNS.forEach((col) => (record[col] = r[col] ?? ''));
+    return record;
+  });
+  document.getElementById('csv-import-errors').style.display = 'none';
+  renderCsvImportTable();
+  document.getElementById('csv-import-paste-step').style.display = 'none';
+  document.getElementById('csv-import-table-step').style.display = 'block';
+}
+
+function renderCsvImportTable() {
+  const tbody = document.getElementById('csv-import-table-body');
+  tbody.innerHTML = csvImportRecords
+    .map(
+      (record, i) => `
+      <tr data-row="${i}">
+        ${CSV_IMPORT_COLUMNS.map(
+          (field) =>
+            `<td><input type="text" class="csv-cell" data-field="${field}" value="${escapeHtml(record[field] ?? '').replace(/"/g, '&quot;')}" /></td>`
+        ).join('')}
+        <td><button class="secondary" data-remove-csv-row="${i}" title="Remove row">✕</button></td>
+      </tr>`
+    )
+    .join('');
+
+  tbody.querySelectorAll('tr[data-row]').forEach((row) => {
+    const i = Number(row.dataset.row);
+    row.querySelectorAll('.csv-cell').forEach((input) => {
+      input.addEventListener('input', (e) => {
+        csvImportRecords[i][e.target.dataset.field] = e.target.value;
+      });
+    });
+  });
+  tbody.querySelectorAll('[data-remove-csv-row]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      csvImportRecords.splice(Number(btn.dataset.removeCsvRow), 1);
+      renderCsvImportTable();
+    });
+  });
+}
+
+document.getElementById('csv-import-paste-area').addEventListener('paste', () => {
+  // Let the paste actually land in the textarea first (this fires before the value updates).
+  setTimeout(() => {
+    const text = document.getElementById('csv-import-paste-area').value;
+    if (text.trim()) parseAndShowCsvTable(text);
+  }, 0);
+});
+
+document.getElementById('csv-import-load-button').addEventListener('click', () => {
+  const text = document.getElementById('csv-import-paste-area').value;
+  if (!text.trim()) {
+    showCsvImportError('Paste some CSV text first, or choose a file.');
+    return;
+  }
+  parseAndShowCsvTable(text);
+});
+
+document.getElementById('csv-import-choose-file').addEventListener('click', () => {
+  document.getElementById('csv-import-file-input').click();
+});
+
+document.getElementById('csv-import-file-input').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  const text = await file.text();
+  document.getElementById('csv-import-paste-area').value = text;
+  parseAndShowCsvTable(text);
+});
+
+document.getElementById('csv-import-add-row').addEventListener('click', () => {
+  csvImportRecords.push({ id: '', name: '', description: '', url: '', method: '', asserts: '' });
+  renderCsvImportTable();
+});
+
+document.getElementById('csv-import-back').addEventListener('click', () => {
+  document.getElementById('csv-import-table-step').style.display = 'none';
+  document.getElementById('csv-import-paste-step').style.display = 'block';
+});
+
+document.getElementById('csv-import-confirm').addEventListener('click', async () => {
+  const errors = [];
+  const scenarios = [];
+  const seenIds = new Set();
+  csvImportRecords.forEach((record, i) => {
+    const rowNumber = i + 1; // the table has no header row of its own to offset by
+    const scenario = csvRecordToScenario(record, rowNumber, errors);
+    if (!scenario) return;
+    if (seenIds.has(scenario.id)) {
+      errors.push(`row ${rowNumber}: duplicate id "${scenario.id}" within this import`);
+      return;
+    }
+    seenIds.add(scenario.id);
+    scenarios.push(scenario);
+  });
+
+  if (scenarios.length === 0) {
+    showCsvImportError(errors.length > 0 ? errors.join('\n') : 'No valid rows to import.');
+    return;
+  }
+
+  const overwrite = document.getElementById('csv-import-overwrite').checked;
+  const backup = structuredClone(currentSuite);
+  const indexById = new Map(currentSuite.scenarios.map((s, i) => [s.id, i]));
+  let added = 0;
+  let replaced = 0;
+  let skipped = 0;
+  for (const scenario of scenarios) {
+    if (indexById.has(scenario.id)) {
+      if (!overwrite) {
+        skipped++;
+        continue;
+      }
+      currentSuite.scenarios[indexById.get(scenario.id)] = scenario;
+      replaced++;
+      continue;
+    }
+    currentSuite.scenarios.push(scenario);
+    indexById.set(scenario.id, currentSuite.scenarios.length - 1);
+    added++;
+  }
+
+  if (added === 0 && replaced === 0) {
+    showCsvImportError(`All ${skipped} row(s) already exist in this suite (check "Overwrite existing IDs" to replace them).`);
+    return;
+  }
+
+  try {
+    await persist();
+    renderScenarioList();
+    renderTree();
+    const parts = [];
+    if (added > 0) parts.push(`${added} added`);
+    if (replaced > 0) parts.push(`${replaced} replaced`);
+    if (skipped > 0) parts.push(`${skipped} skipped (id already exists)`);
+    if (errors.length > 0) parts.push(`${errors.length} row(s) had errors (see console)`);
+    setStatus(`Import: ${parts.join(', ')}.`, skipped > 0 || errors.length > 0);
+    if (errors.length > 0) errors.forEach((err) => console.warn(`CSV import: ${err}`));
+    closeCsvImportOverlay();
+  } catch (err) {
+    currentSuite = backup;
+    showCsvImportError(`Failed to save: ${err.body?.errors?.join('; ') ?? err.message}`);
+  }
 });
 
 // Opens a not-yet-saved draft directly in the scenario tab area without going through the tab
@@ -1487,6 +1801,15 @@ let baseTemplateContent = null;
 let scenarioHeaderRows = [];
 
 const NO_TEMPLATE = '';
+const NEW_TEMPLATE_OPTION = '__new_template__';
+
+function templateSelectOptionsHtml() {
+  return (
+    `<option value="${NO_TEMPLATE}">(no template)</option>` +
+    templateNames.map((t) => `<option value="${t}">${t}</option>`).join('') +
+    `<option value="${NEW_TEMPLATE_OPTION}">+ New template…</option>`
+  );
+}
 
 async function loadTemplateIntoBody(templateName, overridesToApply) {
   const errorEl = document.getElementById('modal-error');
@@ -1508,6 +1831,7 @@ function loadLiteralBody(literalBody) {
 function updateBodyModeUi() {
   const usingTemplate = activeTemplateName !== NO_TEMPLATE;
   document.getElementById('reset-body-button').style.display = usingTemplate ? '' : 'none';
+  document.getElementById('save-as-template-button').style.display = usingTemplate ? '' : 'none';
   document.getElementById('modal-body-hint').firstChild.textContent = usingTemplate
     ? 'Only fields you change from the template are saved.'
     : 'No template — this is the literal request body.';
@@ -1575,9 +1899,7 @@ async function loadStepFormFields(step) {
   document.getElementById('modal-path').value = step.request?.path ?? '';
 
   const templateSelect = document.getElementById('modal-template');
-  templateSelect.innerHTML =
-    `<option value="${NO_TEMPLATE}">(no template)</option>` +
-    templateNames.map((t) => `<option value="${t}">${t}</option>`).join('');
+  templateSelect.innerHTML = templateSelectOptionsHtml();
   activeTemplateName = step.request?.template ?? NO_TEMPLATE;
   templateSelect.value = activeTemplateName;
   updateBodyModeUi();
@@ -1741,14 +2063,90 @@ function updateSetupHint() {
 }
 
 document.getElementById('modal-template').addEventListener('change', async (e) => {
+  if (e.target.value === NEW_TEMPLATE_OPTION) {
+    await createTemplateFromCurrentBody(e.target);
+    return;
+  }
   activeTemplateName = e.target.value;
   updateBodyModeUi();
   if (activeTemplateName) await loadTemplateIntoBody(activeTemplateName, null);
   else loadLiteralBody(null);
 });
 
+// "+ New template…" in the dropdown — creates a real templates/<name>.json file, seeded from
+// whatever's currently in the Body editor (so the natural flow is: build up a request body for one
+// scenario, then decide to extract it into a suite-wide template), and switches this
+// scenario/step to use it. Reverts the <select> back to whatever was active if the user cancels.
+async function createTemplateFromCurrentBody(selectEl) {
+  const name = await promptDialog('New template name (saved as templates/<name>.json):', {
+    validate: (value) => {
+      if (!value) return 'Name is required.';
+      if (!/^[a-zA-Z0-9_-]+$/.test(value)) return 'Only letters, numbers, dashes, and underscores are allowed.';
+      if (templateNames.includes(`${value}.json`)) return `"${value}.json" already exists.`;
+      return null;
+    },
+  });
+  if (!name) {
+    selectEl.value = activeTemplateName;
+    return;
+  }
+
+  const fileName = `${name}.json`;
+  let seedContent;
+  try {
+    seedContent = JSON.parse(bodyEditor.getValue());
+  } catch {
+    seedContent = {};
+  }
+
+  try {
+    await api.saveTemplate(currentSuiteName, fileName, seedContent);
+  } catch (err) {
+    document.getElementById('modal-error').textContent = `Failed to create template: ${err.message}`;
+    selectEl.value = activeTemplateName;
+    return;
+  }
+
+  templateNames = [...templateNames, fileName].sort();
+  const cached = suiteDataCache[currentSuiteName];
+  if (cached) cached.templateNames = templateNames;
+
+  activeTemplateName = fileName;
+  baseTemplateContent = seedContent;
+  selectEl.innerHTML = templateSelectOptionsHtml();
+  selectEl.value = activeTemplateName;
+  updateBodyModeUi();
+  setStatus(`Created template "${fileName}".`);
+}
+
 document.getElementById('reset-body-button').addEventListener('click', () => {
   if (baseTemplateContent) bodyEditor.setValue(JSON.stringify(baseTemplateContent, null, 2));
+});
+
+// Overwrites the ACTIVE template's own stored content with whatever's currently in the Body editor
+// — the missing half of "Reset to template" (which only ever reads from the template). Affects
+// every scenario/step using this template, so confirm first, same as deleting a shared assertion.
+document.getElementById('save-as-template-button').addEventListener('click', async () => {
+  if (!activeTemplateName) return;
+  let content;
+  try {
+    content = JSON.parse(bodyEditor.getValue());
+  } catch (err) {
+    document.getElementById('modal-error').textContent = `Body is not valid JSON: ${err.message}`;
+    return;
+  }
+  const ok = await confirmDialog(
+    `Overwrite template "${activeTemplateName}" with the current body? Every scenario/step using it will see the new base content (their own overrides still apply on top).`,
+    'Overwrite'
+  );
+  if (!ok) return;
+  try {
+    await api.saveTemplate(currentSuiteName, activeTemplateName, content);
+    baseTemplateContent = content;
+    setStatus(`Updated template "${activeTemplateName}".`);
+  } catch (err) {
+    setStatus(`Failed to update template: ${err.message}`, true);
+  }
 });
 
 document.getElementById('add-header-row-modal').addEventListener('click', () => {
