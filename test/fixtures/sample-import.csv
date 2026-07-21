@@ -1,0 +1,5 @@
+id,name,description,url,method,asserts
+CSV-01,Get post 1,fetches the seeded post,/posts/1,GET,status=200;body.id=1
+CSV-02,Get post 2 (warmup),,/posts/2,GET,
+CSV-03,List posts,checks the posts list responds,/posts,GET,status=200
+CSV-04,Get user 1,fetches the seeded user,/users/1,GET,status=200;body.id=1;body.username=Bret

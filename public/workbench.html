@@ -86,7 +86,8 @@
                   </select>
                   <input type="text" id="modal-path" placeholder="/orders" />
                   <select id="modal-template" title="Template"></select>
-                  <button type="button" id="reset-body-button" class="secondary">Reset to template</button>
+                  <button type="button" id="reset-body-button" class="secondary" title="Discard your overrides — reload the template's own stored content">Reset to template</button>
+                  <button type="button" id="save-as-template-button" class="secondary" title="Overwrite this template's stored content with what's currently in the Body editor below — affects every scenario using it">Save as template</button>
                 </div>
 
                 <div class="detail-tabs">
@@ -215,6 +216,7 @@ await assert.logContainsAny(['A', 'B']);</code></pre>
                 </button>
               </div>
               <button id="add-scenario-button" class="secondary pane-add-button">+ Add scenario</button>
+              <button id="import-csv-button" class="secondary pane-add-button" title="Scaffold scenarios from a CSV (id, name, description, url, method, asserts columns) — everything else is left for you to fill in by hand">Import CSV…</button>
               <ul id="scenario-list"></ul>
               <div id="empty-state" class="empty-state" style="display:none;">
                 <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z"/></svg>
@@ -234,6 +236,25 @@ await assert.logContainsAny(['A', 'B']);</code></pre>
                     <div id="setting-headers"></div>
                     <button type="button" id="add-header-row" class="secondary" style="align-self:flex-start;">+ add header</button>
                   </label>
+                  <label>
+                    <span>Templates (shared request-body JSON — scenarios reference one via <code>request.template</code> and override just the fields that vary)</span>
+                    <div id="templates-list"></div>
+                    <button type="button" id="add-template-button" class="secondary" style="align-self:flex-start;">+ add template</button>
+                  </label>
+
+                  <div id="template-editor" style="display:none;">
+                    <div class="row" style="justify-content:space-between;">
+                      <strong id="template-editor-title">Template</strong>
+                      <div class="row">
+                        <button class="secondary" id="template-cancel">Cancel</button>
+                        <button id="template-save">Save</button>
+                      </div>
+                    </div>
+                    <p class="hint" style="margin:6px 0;">Plain JSON request body.</p>
+                    <textarea id="template-editor-body"></textarea>
+                    <div id="template-error" style="color:var(--fail); margin-top:8px; white-space:pre-wrap;"></div>
+                  </div>
+
                   <label>
                     <span>Shared assertions (reusable functions — call as <code>shared.&lt;name&gt;(request, response, matchedLogLines)</code> from any scenario's assertion code)</span>
                     <div id="shared-assertions-list"></div>
@@ -350,6 +371,60 @@ await assert.logContainsAny(['A', 'B']);</code></pre>
     </aside>
   </div>
 
+  <!-- Full-screen CSV import flow: paste/choose a file -> parsed into an editable table (every cell
+       is a plain input, editable before confirming) -> Import. Overwrite-existing-ids lives in the
+       footer here, not on the trigger button, since it only matters once you're looking at rows. -->
+  <div id="csv-import-overlay" class="csv-import-overlay" style="display:none;">
+    <div class="csv-import-panel">
+      <div class="csv-import-header">
+        <h1 style="margin:0;">Import CSV</h1>
+        <button class="secondary" id="csv-import-close" title="Cancel">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <div id="csv-import-paste-step">
+        <p class="hint" style="margin:0 0 10px;">
+          Paste CSV text below, or choose a file. Columns: <code>id, name, description, url, method,
+          asserts</code> (any order; only <code>id</code>/<code>url</code> are required).
+          <code>asserts</code> is <code>field=value;field2=value2</code>.
+        </p>
+        <textarea id="csv-import-paste-area" rows="12" placeholder="Paste CSV here…"></textarea>
+        <div class="row" style="margin-top:10px;">
+          <button class="secondary" id="csv-import-choose-file">Choose file…</button>
+          <input type="file" id="csv-import-file-input" accept=".csv,text/csv" style="display:none;" />
+          <button id="csv-import-load-button">Load</button>
+        </div>
+      </div>
+
+      <div id="csv-import-table-step" style="display:none;">
+        <div id="csv-import-errors" class="hint" style="color:var(--fail); white-space:pre-wrap; display:none; margin:0 0 10px;"></div>
+        <div class="table-scroll csv-import-table-scroll">
+          <table id="csv-import-table">
+            <thead>
+              <tr><th>id</th><th>name</th><th>description</th><th>url</th><th>method</th><th>asserts</th><th></th></tr>
+            </thead>
+            <tbody id="csv-import-table-body"></tbody>
+          </table>
+        </div>
+        <div class="row" style="margin-top:10px; justify-content:space-between;">
+          <button class="secondary" id="csv-import-add-row">+ add row</button>
+          <button class="secondary" id="csv-import-back">← Back to paste</button>
+        </div>
+      </div>
+
+      <div class="csv-import-footer">
+        <label class="row" style="gap:6px; font-size:13px; color:var(--text-dim);">
+          <input type="checkbox" id="csv-import-overwrite" /> Overwrite existing IDs
+        </label>
+        <div class="row">
+          <button class="secondary" id="csv-import-cancel">Cancel</button>
+          <button id="csv-import-confirm">Import</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/javascript/javascript.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/hint/show-hint.min.js"></script>
@@ -358,6 +433,7 @@ await assert.logContainsAny(['A', 'B']);</code></pre>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/fold/brace-fold.min.js"></script>
   <script src="/js/api.js"></script>
   <script src="/js/codeEditor.js"></script>
+  <script src="/js/csvImport.js"></script>
   <script src="/js/workbench.js"></script>
 </body>
 </html>

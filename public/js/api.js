@@ -28,6 +28,8 @@ const api = {
     request('GET', `/api/suites/${encodeURIComponent(suiteName)}/templates/${encodeURIComponent(templateName)}`),
   saveTemplate: (suiteName, templateName, body) =>
     request('PUT', `/api/suites/${encodeURIComponent(suiteName)}/templates/${encodeURIComponent(templateName)}`, body),
+  deleteTemplate: (suiteName, templateName) =>
+    request('DELETE', `/api/suites/${encodeURIComponent(suiteName)}/templates/${encodeURIComponent(templateName)}`),
   startRun: (suite, filter) => request('POST', '/api/runs', { suite, filter }),
   streamRun: (runId, onEvent) => {
     const source = new EventSource(`/api/runs/${encodeURIComponent(runId)}/events`);

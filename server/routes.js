@@ -159,6 +159,24 @@ function createRoutes({ suitesDir, historyRoot }) {
       return sendJson(res, 200, { ok: true });
     }
 
+    // DELETE /api/suites/:suite/templates/:template — removes a template file. Does not check
+    // whether any scenario still references it (same as deleting a shared assertion) — a scenario
+    // that does will fail at run time with a clear "template not found" error instead.
+    if (
+      req.method === 'DELETE' &&
+      parts.length === 5 &&
+      parts[0] === 'api' &&
+      parts[1] === 'suites' &&
+      parts[3] === 'templates'
+    ) {
+      const suiteName = safeName(parts[2]);
+      const fileName = safeFileName(parts[4]);
+      const filePath = path.join(templatesDirFor(suitesDir, suiteName), fileName);
+      if (!fs.existsSync(filePath)) return sendJson(res, 404, { error: `template "${fileName}" not found` });
+      fs.rmSync(filePath);
+      return sendJson(res, 200, { ok: true });
+    }
+
     // POST /api/runs — body { suite, filter? }. Starts the run in the background, returns { runId }
     // immediately; progress + result are retrieved via the SSE stream below.
     if (req.method === 'POST' && pathname === '/api/runs') {

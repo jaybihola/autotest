@@ -10,6 +10,7 @@
   "scripts": {
     "test": "node --test \"test/**/*.test.js\"",
     "run": "node bin/run.js",
+    "import-csv": "node bin/import-csv.js",
     "serve": "node bin/serve.js",
     "dev": "nodemon bin/serve.js"
   },
