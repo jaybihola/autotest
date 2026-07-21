@@ -55,6 +55,12 @@ function escapeHtml(str) {
   return str.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 }
 
+// Same icon markup used statically in workbench.html's other .empty-state divs — this is the only
+// one whose message is set dynamically (empty suite vs. filtered-to-nothing), so it's the only one
+// that needs the icon re-applied in JS rather than left alone in the static HTML.
+const EMPTY_STATE_ICON =
+  '<svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z"/></svg>';
+
 // ---------- Modal dialog (replaces native confirm()/prompt()/alert() — those don't match the
 // app's theme; simple error notices use the existing inline setStatus() instead of alert()). ----------
 
@@ -498,6 +504,11 @@ function renderScenarioList() {
   if (!currentSuite || currentSuite.scenarios.length === 0) {
     scenarioList.innerHTML = '';
     emptyState.style.display = 'block';
+    // Always set the full message (not just style.display) — this element is shared with the
+    // "filtered to nothing" case below, so leaving stale text from a previous render was possible
+    // (e.g. filter down to zero, then delete every scenario — the "no scenarios yet" case never
+    // used to reset the message the filter case had set).
+    emptyState.innerHTML = `${EMPTY_STATE_ICON}No scenarios yet — add one above.`;
     return;
   }
 
@@ -505,7 +516,7 @@ function renderScenarioList() {
   if (visible.length === 0) {
     scenarioList.innerHTML = '';
     emptyState.style.display = 'block';
-    emptyState.textContent = 'No scenarios match that filter.';
+    emptyState.innerHTML = `${EMPTY_STATE_ICON}No scenarios match that filter.`;
     return;
   }
   emptyState.style.display = 'none';
@@ -812,7 +823,7 @@ function scenarioHistoryRowHtml(entry, scenarioId) {
         data-open-history-id="${escapeHtml(scenarioId)}"
         title="View in Suite history"
         style="margin-left:auto; padding:2px 6px;"
-      >↗</button>
+      ><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:middle;"><path d="M7 17 17 7M8 7h9v9"/></svg></button>
     </li>`;
 }
 
@@ -1326,6 +1337,16 @@ document.getElementById('scenario-save').addEventListener('click', async () => {
     currentSuite = backup;
     errorEl.textContent = err.body?.errors ? err.body.errors.join('\n') : err.message;
   }
+});
+
+// Cmd/Ctrl+Enter to save — standard shortcut in Postman/VSCode-like editors, works from anywhere
+// in the scenario form including inside a CodeMirror instance (keydown still bubbles to document).
+document.addEventListener('keydown', (e) => {
+  if (!(e.metaKey || e.ctrlKey) || e.key !== 'Enter') return;
+  if (viewMode !== 'scenario') return;
+  if (document.getElementById('config-form').style.display === 'none') return;
+  e.preventDefault();
+  document.getElementById('scenario-save').click();
 });
 
 // ---------- Shared-assertion snippet editor (inline in the right pane, was a full-screen overlay) ----------

@@ -118,6 +118,7 @@ select, input[type="text"], input[type="number"], textarea {
   padding: 6px 10px;
   font-family: var(--mono);
   font-size: 13px;
+  transition: border-color 0.15s ease;
 }
 
 select:focus, input:focus, textarea:focus {
@@ -135,6 +136,7 @@ button {
   padding: 7px 14px;
   font-weight: 500;
   cursor: pointer;
+  transition: filter 0.15s ease, background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 
 button:hover { filter: brightness(1.1); }
@@ -151,6 +153,7 @@ button:disabled { opacity: 0.4; cursor: default; }
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border-subtle); vertical-align: top; }
 th { color: var(--text-dim); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em; }
+td { transition: background-color 0.15s ease; }
 tr:hover td { background: rgba(255, 255, 255, 0.03); }
 tr.clickable { cursor: pointer; }
 
@@ -196,7 +199,16 @@ pre {
 a.link { color: var(--link); text-decoration: none; cursor: pointer; }
 a.link:hover { text-decoration: underline; }
 
-.empty-state { color: var(--text-dim); padding: 24px; text-align: center; }
+.empty-state {
+  color: var(--text-dim);
+  padding: 24px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.empty-state svg { opacity: 0.4; }
 
 /* ---------- Modal dialog (confirm/prompt replacement) ---------- */
 
@@ -242,6 +254,7 @@ a.link:hover { text-decoration: underline; }
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease;
 }
 
 .suite-pill:hover { color: var(--text); background: rgba(255, 255, 255, 0.05); filter: none; }
@@ -275,6 +288,7 @@ a.link:hover { text-decoration: underline; }
   padding: 7px 8px;
   border-radius: 5px;
   cursor: pointer;
+  transition: background-color 0.15s ease;
 }
 
 .scenario-row:hover { background: rgba(255, 255, 255, 0.05); }
@@ -288,6 +302,7 @@ a.link:hover { text-decoration: underline; }
   border-radius: 50%;
   background: var(--text-dim);
   opacity: 0.5;
+  transition: background-color 0.2s ease, opacity 0.2s ease;
 }
 
 .status-dot.pass { background: var(--pass); opacity: 1; }
@@ -323,6 +338,7 @@ a.link:hover { text-decoration: underline; }
   padding: 4px 2px;
   font-family: var(--mono);
   font-size: 12px;
+  transition: background-color 0.15s ease;
 }
 
 #live-run-list li.clickable { cursor: pointer; }
@@ -343,6 +359,7 @@ a.link:hover { text-decoration: underline; }
   padding: 4px 2px;
   font-size: 12px;
   cursor: pointer;
+  transition: background-color 0.15s ease;
 }
 
 #scenario-history-list li:hover { background: rgba(255, 255, 255, 0.05); }
@@ -383,52 +400,59 @@ a.link:hover { text-decoration: underline; }
   font-weight: 500;
   font-size: 13px;
   cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease;
 }
 
 .tab-button:hover { filter: none; color: var(--text); }
 .tab-button.active { color: var(--text); border-bottom-color: var(--accent); }
 
-/* #scenario-detail-view is toggled to display:flex (not block) in JS specifically so this column
-   layout works: #config-header/#config-empty stay their natural size, and #config-form (the
-   split) gets whatever height is left, bounded rather than growing to fit content. Without a
-   bounded height here, .pane-detail's own overflow-y:auto would scroll the whole view as one
-   unit, and the two columns below couldn't scroll independently of each other. */
-#scenario-detail-view {
+/* ---------- Shared "fills available height, independent-scrolling 2-column split" pattern ----------
+   Used by both the live Request/Response editor and the History table/detail view (see further
+   down) — same underlying layout problem in two places: a container toggled to display:flex (not
+   block) in JS so it can give its split a bounded height, rather than letting the outer .pane's own
+   overflow-y:auto scroll the whole thing as one unit and force both columns to share one scrollbar.
+   Properties common to both usages are grouped here; each split's own specifics (fixed vs.
+   collapsible 2nd column, gap) stay on their own selector below. */
+#scenario-detail-view,
+#history-run-level {
   height: 100%;
   display: flex;
   flex-direction: column;
   min-height: 0;
 }
 
-/* Request/Response split (Postman-style). align-items defaults to stretch so both columns match
-   the taller one's height instead of each shrinking to its own content (was the "not full height,
-   lots of empty space" bug — do not add align-items: start back). flex/min-height/overflow below
-   make this split itself fill the remaining space in #scenario-detail-view (rather than grow with
-   content), so .request-pane/.response-pane's own overflow-y can scroll independently instead of
-   sharing one outer scrollbar between them. */
-.request-response-split {
+.request-response-split,
+.history-run-split {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 0;
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
 }
 
-.request-pane {
+.request-pane,
+.response-pane,
+.history-run-table-col,
+.history-scenario-panel {
   min-width: 0;
-  padding-right: 20px;
   height: 100%;
   overflow-y: auto;
 }
 
-.response-pane {
-  min-width: 0;
+.response-pane,
+.history-scenario-panel {
   padding-left: 20px;
   border-left: 1px solid var(--border-subtle);
-  height: 100%;
-  overflow-y: auto;
 }
+
+/* Request/Response split (Postman-style) is always 2 columns — align-items defaults to stretch so
+   both columns match the taller one's height instead of each shrinking to its own content (was the
+   "not full height, lots of empty space" bug — do not add align-items: start back). */
+.request-response-split {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.request-pane { padding-right: 20px; }
 
 .config-identity { margin-bottom: 16px; }
 .config-identity input { font-size: 15px; }
@@ -525,47 +549,17 @@ a.link:hover { text-decoration: underline; }
 .json-viewer .CodeMirror { height: auto; }
 
 /* ---------- Center pane: History drill-down ---------- */
-/* One row of a run's scenario table, clicked to pop the detail panel up on the right — same
-   two-column split pattern as .request-response-split, collapsed to one column until a scenario
-   is selected. #history-view/#history-run-level give this a bounded height (rather than letting
-   .pane-detail's outer overflow-y:auto scroll everything as one unit) so the table and the detail
-   panel can each scroll independently instead of sharing one scrollbar. */
+/* One row of a run's scenario table, clicked to pop the detail panel up on the right — same split
+   pattern as .request-response-split (shared rules above), except this one starts as a single
+   column and only becomes 2 once a scenario is selected (.has-detail). */
 
 #history-view { height: 100%; }
 
-#history-run-level {
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-}
-
-.history-run-split {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0;
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: hidden;
-}
+.history-run-split { grid-template-columns: minmax(0, 1fr); }
 
 .history-run-split.has-detail {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 20px;
-}
-
-.history-run-table-col {
-  min-width: 0;
-  height: 100%;
-  overflow-y: auto;
-}
-
-.history-scenario-panel {
-  min-width: 0;
-  padding-left: 20px;
-  border-left: 1px solid var(--border-subtle);
-  height: 100%;
-  overflow-y: auto;
 }
 
 #history-scenario-table tr.selected td { background: var(--accent-dim); }

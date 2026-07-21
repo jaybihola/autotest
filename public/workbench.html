@@ -21,27 +21,39 @@
     <div id="progress-wrap" style="display:none;">
       <div class="progress-bar"><div class="progress-bar-fill" id="progress-fill" style="width:0%"></div></div>
     </div>
-    <button id="toggle-right-pane" class="secondary" title="Show/hide suite settings">⋮</button>
+    <button id="toggle-right-pane" class="secondary" title="Show/hide suite settings">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:middle;"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="15" y1="4" x2="15" y2="20"/></svg>
+    </button>
   </header>
 
   <div class="workbench-grid" id="workbench-grid">
     <!-- Left pane: scenario list -->
     <aside class="pane pane-scenarios">
-      <button id="history-nav-button" class="secondary pane-history-button">🕘 Suite history</button>
+      <button id="history-nav-button" class="secondary pane-history-button">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:middle; margin-right:6px;"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>Suite history
+      </button>
       <div class="pane-header-row">
         <input type="text" id="filter-input" placeholder="filter, e.g. AV-* (also sets Run scope)" />
-        <button id="run-button" title="Run matching scenarios">▶</button>
+        <button id="run-button" title="Run matching scenarios">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" style="vertical-align:middle;"><path d="M8 5v14l11-7z"/></svg>
+        </button>
       </div>
       <button id="add-scenario-button" class="secondary pane-add-button">+ Add scenario</button>
       <ul id="scenario-list"></ul>
-      <div id="empty-state" class="empty-state" style="display:none;">No scenarios yet — add one above.</div>
+      <div id="empty-state" class="empty-state" style="display:none;">
+        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z"/></svg>
+        No scenarios yet — add one above.
+      </div>
     </aside>
 
     <!-- Center pane: two modes — a selected scenario's detail, or suite-wide run history -->
     <main class="pane pane-detail">
       <div id="scenario-detail-view">
         <div id="config-header"></div>
-        <div id="config-empty" class="empty-state">Select a scenario on the left, or add one.</div>
+        <div id="config-empty" class="empty-state">
+          <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z"/></svg>
+          Select a scenario on the left, or add one.
+        </div>
 
         <div id="config-form" class="request-response-split" style="display:none;">
           <!-- Request half -->
@@ -146,7 +158,7 @@
 
             <div id="modal-error" style="color:var(--fail); white-space:pre-wrap;"></div>
             <div class="row config-actions">
-              <button id="scenario-save">Save</button>
+              <button id="scenario-save" title="⌘/Ctrl+Enter">Save</button>
               <button class="secondary" id="scenario-cancel">Revert</button>
             </div>
           </div>
@@ -170,7 +182,10 @@
               <tbody id="runs-body"></tbody>
             </table>
           </div>
-          <div id="results-empty-state" class="empty-state" style="display:none;">No runs yet — click Run on the left.</div>
+          <div id="results-empty-state" class="empty-state" style="display:none;">
+            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z"/></svg>
+            No runs yet — click Run on the left.
+          </div>
         </div>
 
         <!-- Level 2: one run's scenario table, with a detail panel that pops up to its right when
@@ -193,7 +208,10 @@
                   <tbody id="history-scenario-list"></tbody>
                 </table>
               </div>
-              <div id="history-run-empty-state" class="empty-state" style="display:none;">No scenarios match.</div>
+              <div id="history-run-empty-state" class="empty-state" style="display:none;">
+                <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                No scenarios match.
+              </div>
             </div>
 
             <div id="history-scenario-panel" class="history-scenario-panel" style="display:none;">
@@ -204,7 +222,9 @@
                 </div>
                 <div class="row">
                   <span class="row" id="history-scenario-badges"></span>
-                  <button class="secondary" id="history-scenario-close" title="Close">✕</button>
+                  <button class="secondary" id="history-scenario-close" title="Close">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" style="vertical-align:middle;"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                  </button>
                 </div>
               </div>
               <div id="history-scenario-detail"></div>
