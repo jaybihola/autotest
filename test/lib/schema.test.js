@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { validateSuite, validateScenario } from '../../lib/schema.js';
+import { validateSuite, validateSuiteMeta, validateScenario } from '../../lib/schema.js';
 
 function validScenario(overrides = {}) {
   return {
@@ -174,4 +174,82 @@ test('validateSuite accepts a valid dependsOn chain with no cycle', () => {
   const b = validScenario({ id: 'B', dependsOn: ['A'] });
   const c = validScenario({ id: 'C', dependsOn: ['B'] });
   assert.deepEqual(validateSuite(validSuite([a, b, c])), []);
+});
+
+// ---------- Scenario id / sharedAssertions charset (ids/names double as filenames on disk) ----------
+
+test('validateScenario rejects an id containing a slash', () => {
+  const errors = validateScenario(validScenario({ id: 'SC/01' }), 0);
+  assert.ok(errors.some((e) => e.includes('"id" must match')));
+});
+
+test('validateScenario rejects an id containing a space', () => {
+  const errors = validateScenario(validScenario({ id: 'SC 01' }), 0);
+  assert.ok(errors.some((e) => e.includes('"id" must match')));
+});
+
+test('validateScenario rejects an id containing a dot', () => {
+  const errors = validateScenario(validScenario({ id: 'SC.01' }), 0);
+  assert.ok(errors.some((e) => e.includes('"id" must match')));
+});
+
+test('validateScenario accepts ids using only letters, digits, dash, underscore', () => {
+  assert.deepEqual(validateScenario(validScenario({ id: 'SC_01-a' }), 0), []);
+});
+
+test('validateSuite rejects a sharedAssertions key containing a dash', () => {
+  const suite = validSuite();
+  suite.sharedAssertions = { 'check-both-bounds': 'return true;' };
+  const errors = validateSuite(suite);
+  assert.ok(errors.some((e) => e.includes('sharedAssertions') && e.includes('must match')));
+});
+
+test('validateSuite accepts a sharedAssertions key that is a valid JS identifier', () => {
+  const suite = validSuite();
+  suite.sharedAssertions = { checkBothBounds: 'return true;' };
+  assert.deepEqual(validateSuite(suite), []);
+});
+
+// ---------- validateSuiteMeta (the on-disk suite.json meta file, lib/suiteStore.js) ----------
+
+function validMeta(overrides = {}) {
+  return {
+    name: 'demo-suite',
+    baseUrl: 'http://localhost:5000',
+    logFile: '/tmp/console-output.log',
+    defaultTimeoutMs: 5000,
+    scenarios: ['SC-01', 'SC-02'],
+    ...overrides,
+  };
+}
+
+test('validateSuiteMeta accepts a well-formed meta file', () => {
+  assert.deepEqual(validateSuiteMeta(validMeta()), []);
+});
+
+test('validateSuiteMeta rejects missing top-level fields', () => {
+  const errors = validateSuiteMeta({ scenarios: [] });
+  assert.ok(errors.some((e) => e.includes('"name"')));
+  assert.ok(errors.some((e) => e.includes('"baseUrl"')));
+  assert.ok(errors.some((e) => e.includes('"logFile"')));
+});
+
+test('validateSuiteMeta rejects "scenarios" as inline scenario objects instead of ids', () => {
+  const errors = validateSuiteMeta(validMeta({ scenarios: [validScenario()] }));
+  assert.ok(errors.some((e) => e.includes('"scenarios" must be an array of scenario id strings')));
+});
+
+test('validateSuiteMeta rejects a stray sharedAssertions key', () => {
+  const errors = validateSuiteMeta(validMeta({ sharedAssertions: { checkX: 'return true;' } }));
+  assert.ok(errors.some((e) => e.includes('"sharedAssertions" is not valid')));
+});
+
+test('validateSuiteMeta rejects a duplicate id in the scenarios list', () => {
+  const errors = validateSuiteMeta(validMeta({ scenarios: ['SC-01', 'SC-01'] }));
+  assert.ok(errors.some((e) => e.includes('duplicate scenario id "SC-01"')));
+});
+
+test('validateSuiteMeta rejects an id with an unsafe character', () => {
+  const errors = validateSuiteMeta(validMeta({ scenarios: ['SC/01'] }));
+  assert.ok(errors.some((e) => e.includes('must match')));
 });

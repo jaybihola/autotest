@@ -11,7 +11,8 @@ suites/*
 !suites/postman-echo-headers/
 
 # Per-run output — permanent locally, but disposable/regenerable, not versioned.
-suites/*/results/*.json
+/history/**/*.json
+/history/index.jsonl
 
 # OS cruft
 .DS_Store

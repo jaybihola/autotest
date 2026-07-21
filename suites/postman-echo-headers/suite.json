@@ -8,55 +8,9 @@
     "X-Suite-Header": "autotest-demo"
   },
   "scenarios": [
-    {
-      "id": "PE-01",
-      "description": "GET /get?foo=bar echoes query params under response.body.args",
-      "request": {
-        "method": "GET",
-        "path": "/get?foo=bar",
-        "body": {}
-      },
-      "expect": {
-        "assertionCode": "assert(response.status).toBe(200);\nassert(response.body.args.foo).toBe('bar');"
-      }
-    },
-    {
-      "id": "PE-02",
-      "description": "GET /headers shows the suite-level default header (X-Suite-Header) arriving unmodified",
-      "request": {
-        "method": "GET",
-        "path": "/headers",
-        "body": {}
-      },
-      "expect": {
-        "assertionCode": "assert(response.body.headers['x-suite-header']).toBe('autotest-demo');"
-      }
-    },
-    {
-      "id": "PE-03",
-      "description": "Scenario-level headers override the suite default — same endpoint as PE-02, different result",
-      "request": {
-        "method": "GET",
-        "path": "/headers",
-        "body": {},
-        "headers": { "X-Suite-Header": "scenario-override" }
-      },
-      "expect": {
-        "assertionCode": "assert(response.body.headers['x-suite-header']).toBe('scenario-override');"
-      }
-    },
-    {
-      "id": "PE-04",
-      "description": "POST /post echoes the JSON body back under response.body.json",
-      "request": {
-        "method": "POST",
-        "path": "/post",
-        "template": "echo-base.json",
-        "overrides": { "note": "hello from autotest" }
-      },
-      "expect": {
-        "assertionCode": "assert(response.status).toBe(200);\nassert(response.body.json.note).toBe('hello from autotest');"
-      }
-    }
+    "PE-01",
+    "PE-02",
+    "PE-03",
+    "PE-04"
   ]
 }

@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
 
-// In-memory only — runs don't need to survive a server restart. Persisted results (lib/resultsStore.js)
+// In-memory only — runs don't need to survive a server restart. Persisted results (lib/historyStore.js)
 // are the durable record; this registry exists purely so an SSE client can attach mid-run and replay
 // what it missed.
 const runs = new Map();

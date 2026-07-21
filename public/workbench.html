@@ -69,7 +69,17 @@
                 </label>
               </div>
 
-              <div id="single-step-editor">
+              <!-- Multi-step scenarios show a tab per step above this same rich editor — whichever
+                   step is active (or the scenario itself, for a single-step scenario) populates the
+                   one shared form below. Step name + capture only apply in multi-step mode. -->
+              <div class="row" id="step-tabs-bar" style="display:none;"></div>
+              <div id="step-error" style="display:none; color:var(--fail); white-space:pre-wrap; margin-bottom:12px;"></div>
+
+              <div id="step-name-row" class="field-list" style="display:none;">
+                <label>Step name<input type="text" id="step-name" placeholder="e.g. log in" /></label>
+              </div>
+
+              <div id="step-form">
                 <div class="row request-line">
                   <select id="modal-method">
                     <option>GET</option><option>POST</option><option>PUT</option><option>DELETE</option>
@@ -158,21 +168,18 @@ await assert.logContainsAny(['A', 'B']);</code></pre>
                   </details>
                 </div>
 
-                <button type="button" class="secondary" id="add-step-button" style="margin-top:12px;">🔗 Add step (make this multi-step)</button>
+                <div id="step-capture-row" class="field-list" style="display:none;">
+                  <label>
+                    <span>Capture (optional) — dot-path values from this step's request/response/matchedLogLines, reusable in a later step via <code>${vars.name}</code></span>
+                    <div id="step-capture"></div>
+                    <button type="button" id="add-capture-row-modal" class="secondary" style="align-self:flex-start;">+ add capture</button>
+                  </label>
+                </div>
               </div>
 
-              <div id="steps-editor" style="display:none;">
-                <div class="row" id="step-tabs"></div>
-                <p class="hint" style="margin:8px 0;">
-                  Raw JSON per step — <code>{ name, request, expect, capture }</code>. Same shapes as
-                  the single-step editor's fields, edited directly; power-user surface for a feature
-                  that's inherently more advanced than the common case.
-                </p>
-                <textarea id="step-body" rows="16"></textarea>
-                <div id="step-error" style="color:var(--fail); white-space:pre-wrap; margin-top:6px;"></div>
-                <div class="row" style="margin-top:10px;">
-                  <button type="button" class="danger" id="step-remove-button">Remove this step</button>
-                </div>
+              <button type="button" class="secondary" id="add-step-button" style="margin-top:12px;">🔗 Add step (make this multi-step)</button>
+              <div class="row" id="step-actions-row" style="display:none; margin-top:10px;">
+                <button type="button" class="danger" id="step-remove-button">Remove this step</button>
               </div>
 
               <div id="modal-error" style="color:var(--fail); white-space:pre-wrap;"></div>
@@ -274,6 +281,7 @@ await assert.logContainsAny(['A', 'B']);</code></pre>
               <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z"/></svg>
               No runs yet.
             </div>
+            <button class="secondary" id="history-load-more" style="display:none; margin-top:10px;">Load more</button>
           </div>
 
           <div id="history-run-level" style="display:none;">
@@ -317,18 +325,6 @@ await assert.logContainsAny(['A', 'B']);</code></pre>
               </div>
             </div>
           </div>
-        </div>
-
-        <!-- History-run tab: one specific run opened directly into its own tab (Cmd/Ctrl-click a
-             history row), for comparing runs side by side without losing the global list's place. -->
-        <div id="history-run-tab-view" style="display:none;">
-          <div class="detail-header">
-            <div>
-              <h1 id="history-run-tab-title" style="margin:0 0 2px;"></h1>
-              <p class="hint" id="history-run-tab-summary" style="margin:0;"></p>
-            </div>
-          </div>
-          <div id="history-run-tab-content"></div>
         </div>
       </div>
     </main>

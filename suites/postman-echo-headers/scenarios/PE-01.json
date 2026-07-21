@@ -1,0 +1,10 @@
+{
+  "id": "PE-01",
+  "description": "GET /get?foo=bar echoes query params under response.body.args",
+  "request": {
+    "method": "GET",
+    "path": "/get?foo=bar",
+    "body": {}
+  },
+  "expect": {}
+}

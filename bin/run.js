@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadSuite } from '../lib/loadSuite.js';
+import { loadSuite } from '../lib/suiteStore.js';
 import { runSuite } from '../lib/runEngine.js';
-import { saveResults } from '../lib/resultsStore.js';
+import { saveRun } from '../lib/historyStore.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..');
@@ -85,7 +85,8 @@ async function main() {
   }
 
   const suitesDir = path.join(ROOT, 'suites');
-  const { suite, templatesDir, resultsDir } = loadSuite(suitesDir, args.suite);
+  const historyRoot = path.join(ROOT, 'history');
+  const { suite, templatesDir } = loadSuite(suitesDir, args.suite);
 
   const startedAt = new Date().toISOString();
   const results = await runSuite(suite, {
@@ -102,7 +103,7 @@ async function main() {
   console.log('');
   printSummary(results);
 
-  const savedPath = saveResults(resultsDir, { suite: suite.name, startedAt, finishedAt, results });
+  const savedPath = saveRun(historyRoot, args.suite, { suite: suite.name, startedAt, finishedAt, results });
   console.log(`\nSaved results to ${savedPath}`);
 
   // "skipped" (manual, or cascaded from a failed dependency) doesn't independently fail the run —

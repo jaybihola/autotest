@@ -44,6 +44,7 @@ let skipChecked = false;
 let usingStepsMode = false;
 let stepsDraft = [];
 let activeStepIndex = 0;
+let stepCaptureRows = [];
 let activeResponseEditors = [];
 
 // -- History (global list -> one run's scenario table -> scenario detail popup). Shared by both
@@ -51,6 +52,7 @@ let activeResponseEditors = [];
 // visible at a time, so there's no conflict reusing the same render target/state for whichever is
 // currently active; switching tabs just re-fetches/re-renders into it. --
 let historyAllRuns = [];
+let historyNextCursor = null;
 let historySuiteFilter = '';
 let historySubView = 'runs'; // 'runs' | 'run' — only meaningful while the 'history' tab is active
 let currentRunSuite = null;
@@ -64,7 +66,6 @@ let activeHistoryEditors = [];
 const bodyEditor = attachJsonEditor(document.getElementById('modal-body'));
 const assertionCodeEditor = attachJsEditor(document.getElementById('modal-assertion-code'));
 const snippetCodeEditor = attachJsEditor(document.getElementById('snippet-code'));
-const stepEditor = attachJsonEditor(document.getElementById('step-body'));
 
 const getSharedNames = () => Object.keys(currentSuite?.sharedAssertions ?? {});
 attachAssertionAutocomplete(assertionCodeEditor, getSharedNames);
@@ -259,11 +260,27 @@ function tabDescriptorFromUrl() {
   return null;
 }
 
+// expandedTreeNodes (which suite/folder nodes are expanded) is sessionStorage-backed and survives a
+// plain page reload — so a suite that was expanded before reloading renders immediately with
+// treeNodeHtml's "Loading…" placeholder (suiteDataCache always starts empty on a fresh load), same
+// as a brand-new manual expand. Unlike a manual expand though (see toggleTreeNode), nothing was ever
+// going to fetch that suite's data and re-render — the fetch only happened as part of the click
+// handler. Fire it here for every already-expanded suite so "Loading…" actually resolves instead of
+// sitting there forever. Not awaited: the tree updates itself in place once each suite loads, no
+// need to hold up the rest of restoreFromUrl for it.
+function loadExpandedSuiteNodes() {
+  const suiteNames = new Set(suiteList.map((s) => s.name));
+  const toLoad = [...expandedTreeNodes].filter((path) => suiteNames.has(path) && !suiteDataCache[path]);
+  if (toLoad.length === 0) return;
+  Promise.all(toLoad.map((name) => ensureSuiteLoaded(name).catch(() => {}))).then(renderTree);
+}
+
 // Reconstructs tab list + active tab from sessionStorage/URL. Used for the initial page load and
 // for popstate (back/forward) — same logic either way.
 async function restoreFromUrl() {
   await refreshSuiteList();
   renderTree();
+  loadExpandedSuiteNodes();
 
   const savedTabs = loadJsonFromSession(OPEN_TABS_KEY, []);
   openTabs = savedTabs.map((t) => ({ ...t, title: t.title ?? tabTitle(t) }));
@@ -563,8 +580,9 @@ function showActiveTabContent() {
   // sizing (independent scroll regions, see autotest.css) keeps working when it becomes visible.
   document.getElementById('scenario-tab-view').style.display = type === 'scenario' ? 'flex' : 'none';
   document.getElementById('suite-detail-tab-view').style.display = type === 'suiteDetail' ? 'flex' : 'none';
-  document.getElementById('history-tab-view').style.display = type === 'history' ? 'flex' : 'none';
-  document.getElementById('history-run-tab-view').style.display = type === 'historyRun' ? 'block' : 'none';
+  // 'history' and 'historyRun' are two different TAB types sharing the exact same DOM region (the
+  // "run detail" level of it, for historyRun) — see loadTabContent below.
+  document.getElementById('history-tab-view').style.display = type === 'history' || type === 'historyRun' ? 'flex' : 'none';
 }
 
 async function loadTabContent(tab) {
@@ -583,7 +601,12 @@ async function loadTabContent(tab) {
   } else if (tab.type === 'history') {
     await loadGlobalHistory();
   } else if (tab.type === 'historyRun') {
-    await openHistoryRunTab(tab.suiteName, tab.runFile);
+    // A standalone deep link to one specific run — reuses the main History tab's own run-detail
+    // level (table + filter/only-failures + scenario detail slide-out) rather than a separate,
+    // simpler implementation, so both ways of getting to "one run's detail" look and behave
+    // identically. This tab has no runs *list* of its own, so "← Back to runs" (see its click
+    // handler below) navigates to the main History tab instead of resetting in place.
+    await openRunDetail(tab.suiteName, tab.runFile);
   }
 }
 
@@ -1224,45 +1247,87 @@ function stepResultDetailHtml(step, withHeading) {
     <pre>${escapeHtml((step.matchedLogLines ?? []).join('\n') || '(none)')}</pre>`;
 }
 
-function responsePanelHtml(scenario) {
-  const result = scenario ? resultsBySuite[currentSuiteName]?.[scenario.id] : null;
-  if (!result) {
-    return '<p class="hint">No run yet for this scenario in this session — click Run on the left, or check Suite history.</p>';
-  }
-  return resultDetailHtml(result, scenario);
+// Renders a multi-step result's per-step tab bar + the active step's detail into `container`,
+// instead of stacking every step's full detail in one continuous scroll — a tab click re-renders
+// with a new active index (a full rebuild, since the read-only JSON viewers are real CodeMirror
+// instances that must be disposed/remounted, not just hidden). Defaults to the LAST step: runEngine
+// stops a scenario after its first failing/erroring step, so the last one that ran is the one most
+// worth seeing first. `editors` is `{ get, set }` over whichever "currently mounted editors" list
+// belongs to this call site (the scenario tab's Response pane vs. either history view each track
+// their own). `hint`, if given, is a small line above the tabs (e.g. "2 of 3 steps ran").
+function renderStepTimeline(container, steps, stepDetailFn, editors, hint, activeIndex = steps.length - 1) {
+  const tabsHtml = steps
+    .map(
+      (step, i) => `
+        <button type="button" class="tab-button${i === activeIndex ? ' active' : ''}" data-step-result-tab="${i}">
+          <span class="status-dot ${step.status ?? ''}"></span> ${escapeHtml(step.name || `Step ${i + 1}`)}
+        </button>`
+    )
+    .join('');
+  const active = steps[activeIndex];
+  const summaryHtml = `
+    <p class="row" style="justify-content:space-between; margin:10px 0;">
+      <strong>${escapeHtml(active.name || `Step ${activeIndex + 1}`)}</strong>
+      <span class="row">${statusBadge(active.status)}<span class="summary-line">${active.durationMs != null ? `${active.durationMs} ms` : ''}</span></span>
+    </p>`;
+
+  disposeReadOnlyEditors(editors.get());
+  container.innerHTML = `
+    ${hint ? `<p class="hint" style="margin:0 0 8px;">${escapeHtml(hint)}</p>` : ''}
+    <div class="detail-tabs step-result-tabs">${tabsHtml}</div>
+    ${summaryHtml}
+    ${stepDetailFn(active, false)}`;
+  editors.set(mountReadOnlyJsonViewers(container));
+
+  container.querySelectorAll('[data-step-result-tab]').forEach((btn) => {
+    btn.addEventListener('click', () =>
+      renderStepTimeline(container, steps, stepDetailFn, editors, hint, Number(btn.dataset.stepResultTab))
+    );
+  });
 }
 
-function resultDetailHtml(result, scenario) {
+// Shared "show one result's detail" entry point — skipped/single-step/multi-step branching lives
+// here once, used by the live scenario Response pane, the history run's per-scenario detail panel,
+// and (via openRunDetail) a standalone historyRun tab.
+//  - totalConfiguredSteps: known only where the live scenario definition is available (the scenario
+//    tab); backs the "N of M steps ran" hint for a run that stopped early. History views looking at
+//    a past run omit it, since the scenario may have since changed.
+//  - singleStepHeading: whether the single-step case shows its own status/duration line. The
+//    scenario tab's Response pane has no other status display, so it needs one; the history panel
+//    already shows status/duration in its own header just above, so it omits this to avoid repeating it.
+function renderResultInto(container, result, stepDetailFn, editors, { totalConfiguredSteps, singleStepHeading = true } = {}) {
   if (result.status === 'skipped') {
-    return `<p class="hint">⏭ ${escapeHtml(result.reason ?? 'skipped')}</p>`;
+    disposeReadOnlyEditors(editors.get());
+    container.innerHTML = `<p class="hint">⏭ ${escapeHtml(result.reason ?? 'skipped')}</p>`;
+    editors.set([]);
+    return;
   }
 
   const steps = result.steps?.length ? result.steps : [{ ...result, name: null }];
-  if (steps.length === 1) return stepResultDetailHtml(steps[0], true);
+  if (steps.length === 1) {
+    disposeReadOnlyEditors(editors.get());
+    container.innerHTML = stepDetailFn(steps[0], singleStepHeading);
+    editors.set(mountReadOnlyJsonViewers(container));
+    return;
+  }
 
-  return `
-    <p class="hint" style="margin:0 0 8px;">${steps.length} of ${
-      Array.isArray(scenario?.steps) ? scenario.steps.length : steps.length
-    } steps ran.</p>
-    ${steps
-      .map(
-        (step, i) => `
-      <div class="step-timeline-item">
-        <p class="row" style="justify-content:space-between;">
-          <strong>${escapeHtml(step.name || `Step ${i + 1}`)}</strong>
-          <span class="row">${statusBadge(step.status)}<span class="summary-line">${step.durationMs != null ? `${step.durationMs} ms` : ''}</span></span>
-        </p>
-        ${stepResultDetailHtml(step, false)}
-      </div>`
-      )
-      .join('')}`;
+  const hint = totalConfiguredSteps && totalConfiguredSteps > steps.length ? `${steps.length} of ${totalConfiguredSteps} steps ran.` : null;
+  renderStepTimeline(container, steps, stepDetailFn, editors, hint);
 }
 
 function renderResponsePane(scenario) {
-  disposeReadOnlyEditors(activeResponseEditors);
   const responseEl = document.getElementById('config-response-content');
-  responseEl.innerHTML = responsePanelHtml(scenario);
-  activeResponseEditors = mountReadOnlyJsonViewers(responseEl);
+  const editors = { get: () => activeResponseEditors, set: (e) => (activeResponseEditors = e) };
+  const result = scenario ? resultsBySuite[currentSuiteName]?.[scenario.id] : null;
+  if (!result) {
+    disposeReadOnlyEditors(activeResponseEditors);
+    responseEl.innerHTML = '<p class="hint">No run yet for this scenario in this session — click Run on the left, or check Suite history.</p>';
+    activeResponseEditors = [];
+    return;
+  }
+  renderResultInto(responseEl, result, stepResultDetailHtml, editors, {
+    totalConfiguredSteps: Array.isArray(scenario?.steps) ? scenario.steps.length : undefined,
+  });
 }
 
 function showRequestSubTab(tab) {
@@ -1363,16 +1428,25 @@ async function previewScenarioHistoryEntry(suiteName, fileName, scenarioId) {
   if (!result) return;
 
   const scenario = currentSuite.scenarios.find((s) => s.id === scenarioId);
-  disposeReadOnlyEditors(activeResponseEditors);
   const responseEl = document.getElementById('config-response-content');
+  // The result itself renders into a nested container, not responseEl directly — step-tab clicks
+  // (see renderStepTimeline) fully rewrite whatever container they're given, which would otherwise
+  // wipe out this banner/button along with it. renderResultInto (below) disposes/remounts the
+  // previously-active editors itself — no separate dispose needed here first.
   responseEl.innerHTML = `
     <div class="row" style="justify-content:space-between; margin-bottom:10px;">
       <span class="hint" style="margin:0;">Showing result from ${formatRunTimestamp(run.startedAt)}</span>
       <button class="secondary" id="response-back-to-latest">Back to latest</button>
     </div>
-    ${resultDetailHtml(result, scenario)}`;
-  activeResponseEditors = mountReadOnlyJsonViewers(responseEl);
+    <div id="response-preview-content"></div>`;
   document.getElementById('response-back-to-latest').addEventListener('click', () => renderResponsePane(scenario));
+  renderResultInto(
+    document.getElementById('response-preview-content'),
+    result,
+    stepResultDetailHtml,
+    { get: () => activeResponseEditors, set: (e) => (activeResponseEditors = e) },
+    { totalConfiguredSteps: Array.isArray(scenario?.steps) ? scenario.steps.length : undefined }
+  );
 }
 
 document.getElementById('scenario-history-view-all').addEventListener('click', (e) => {
@@ -1452,46 +1526,73 @@ async function loadConfigForm() {
   document.getElementById('config-skip').checked = skipChecked;
   renderDependsOn();
 
+  if (templateNames.length === 0) templateNames = await api.getTemplates(currentSuiteName);
+
   usingStepsMode = Array.isArray(existing?.steps);
-  document.getElementById('single-step-editor').style.display = usingStepsMode ? 'none' : 'block';
-  document.getElementById('steps-editor').style.display = usingStepsMode ? 'block' : 'none';
-  document.getElementById('add-step-button').style.display = usingStepsMode ? 'none' : '';
+  setStepsModeUi(usingStepsMode);
 
   if (usingStepsMode) {
     stepsDraft = existing.steps.map((s) => structuredClone(s));
     activeStepIndex = 0;
     renderStepTabs();
-    loadStepIntoEditor(activeStepIndex);
+    await loadStepIntoEditor(activeStepIndex);
+  } else if (existing) {
+    await loadStepFormFields(existing);
   } else {
-    await loadSingleStepForm(existing);
+    // Brand-new single-step scenario — default the template picker to the first available
+    // template, same as before this was unified with the per-step editor.
+    await loadStepFormFields({ request: { template: templateNames[0] } });
   }
 }
 
-async function loadSingleStepForm(existing) {
-  if (templateNames.length === 0) templateNames = await api.getTemplates(currentSuiteName);
+// Shows/hides the multi-step-only UI (step tabs, step name, capture, remove-step) around the one
+// shared request/response editor. A single-step scenario is just "one implicit step" edited by the
+// exact same form — this only toggles the chrome around it.
+function setStepsModeUi(stepsMode) {
+  document.getElementById('step-tabs-bar').style.display = stepsMode ? '' : 'none';
+  document.getElementById('step-name-row').style.display = stepsMode ? '' : 'none';
+  document.getElementById('step-capture-row').style.display = stepsMode ? '' : 'none';
+  document.getElementById('add-step-button').style.display = stepsMode ? 'none' : '';
+  document.getElementById('step-actions-row').style.display = stepsMode ? '' : 'none';
+}
 
-  document.getElementById('modal-method').value = existing?.request?.method ?? 'POST';
-  document.getElementById('modal-path').value = existing?.request?.path ?? '';
+// Populates the shared request/response form from one step-shaped object — either a scenario's own
+// top-level {request, expect} (single-step/legacy shape) or one entry of stepsDraft (multi-step).
+// `name`/`capture` only exist on real steps, so those two fields are only touched in steps mode.
+async function loadStepFormFields(step) {
+  document.getElementById('step-error').style.display = 'none';
+
+  if (usingStepsMode) {
+    document.getElementById('step-name').value = step.name ?? '';
+    stepCaptureRows = headersToRows(step.capture);
+    renderKeyValueRows(document.getElementById('step-capture'), stepCaptureRows, {
+      keyPlaceholder: 'Variable name',
+      valuePlaceholder: 'e.g. response.body.token',
+    });
+  }
+
+  document.getElementById('modal-method').value = step.request?.method ?? 'POST';
+  document.getElementById('modal-path').value = step.request?.path ?? '';
 
   const templateSelect = document.getElementById('modal-template');
   templateSelect.innerHTML =
     `<option value="${NO_TEMPLATE}">(no template)</option>` +
     templateNames.map((t) => `<option value="${t}">${t}</option>`).join('');
-  activeTemplateName = existing ? existing.request?.template ?? NO_TEMPLATE : templateNames[0] ?? NO_TEMPLATE;
+  activeTemplateName = step.request?.template ?? NO_TEMPLATE;
   templateSelect.value = activeTemplateName;
   updateBodyModeUi();
 
-  assertionCodeEditor.setValue(existing?.expect?.assertionCode ?? '');
+  assertionCodeEditor.setValue(step.expect?.assertionCode ?? '');
 
   const sharedNames = getSharedNames();
   document.getElementById('modal-shared-list').textContent = sharedNames.length
     ? `Available in this suite: ${sharedNames.map((n) => `shared.${n}()`).join(', ')}`
     : 'No shared assertions defined yet for this suite — add one in Suite settings.';
 
-  if (activeTemplateName) await loadTemplateIntoBody(activeTemplateName, existing?.request?.overrides);
-  else loadLiteralBody(existing?.request?.body);
+  if (activeTemplateName) await loadTemplateIntoBody(activeTemplateName, step.request?.overrides);
+  else loadLiteralBody(step.request?.body);
 
-  scenarioHeaderRows = headersToRows(existing?.request?.headers);
+  scenarioHeaderRows = headersToRows(step.request?.headers);
   renderKeyValueRows(document.getElementById('modal-headers'), scenarioHeaderRows, {
     keyPlaceholder: 'Header name',
     valuePlaceholder: 'Value',
@@ -1545,7 +1646,7 @@ document.getElementById('config-skip').addEventListener('change', (e) => {
 });
 
 function renderStepTabs() {
-  const container = document.getElementById('step-tabs');
+  const container = document.getElementById('step-tabs-bar');
   container.innerHTML =
     stepsDraft
       .map(
@@ -1554,44 +1655,56 @@ function renderStepTabs() {
       )
       .join('') + `<button type="button" class="secondary" id="add-step-inline-button">+ step</button>`;
   container.querySelectorAll('[data-step-tab]').forEach((btn) => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async () => {
       if (!saveActiveStepFromEditor()) return;
       activeStepIndex = Number(btn.dataset.stepTab);
       renderStepTabs();
-      loadStepIntoEditor(activeStepIndex);
+      await loadStepIntoEditor(activeStepIndex);
     });
   });
-  document.getElementById('add-step-inline-button').addEventListener('click', () => {
+  document.getElementById('add-step-inline-button').addEventListener('click', async () => {
     if (!saveActiveStepFromEditor()) return;
     stepsDraft.push({
       name: `Step ${stepsDraft.length + 1}`,
-      request: { method: 'POST', path: '', overrides: {} },
+      request: { method: 'POST', path: '', body: {} },
       expect: {},
     });
     activeStepIndex = stepsDraft.length - 1;
     renderStepTabs();
-    loadStepIntoEditor(activeStepIndex);
+    await loadStepIntoEditor(activeStepIndex);
   });
 }
 
-function loadStepIntoEditor(index) {
-  document.getElementById('step-error').textContent = '';
-  stepEditor.setValue(JSON.stringify(stepsDraft[index], null, 2));
-  stepEditor.refresh();
+async function loadStepIntoEditor(index) {
+  await loadStepFormFields(stepsDraft[index]);
 }
 
+// Reads the shared form's current fields back into stepsDraft[activeStepIndex] — same request/expect
+// builder the single-step save path uses, plus the two step-only fields (name, capture). Only a
+// malformed request body can fail here (shown inline, same spot switch-tab/remove/save all check).
 function saveActiveStepFromEditor() {
+  const errorEl = document.getElementById('step-error');
+  let editedBody;
   try {
-    stepsDraft[activeStepIndex] = JSON.parse(stepEditor.getValue());
-    document.getElementById('step-error').textContent = '';
-    return true;
+    editedBody = JSON.parse(bodyEditor.getValue());
   } catch (err) {
-    document.getElementById('step-error').textContent = `Step JSON is invalid: ${err.message}`;
+    errorEl.textContent = `Request body is not valid JSON: ${err.message}`;
+    errorEl.style.display = 'block';
     return false;
   }
+  const { request, expect } = buildRequestAndExpectFromSingleStepForm(editedBody);
+  const step = { request, expect };
+  const name = document.getElementById('step-name').value.trim();
+  if (name) step.name = name;
+  const capture = rowsToHeaders(stepCaptureRows);
+  if (Object.keys(capture).length > 0) step.capture = capture;
+
+  stepsDraft[activeStepIndex] = step;
+  errorEl.style.display = 'none';
+  return true;
 }
 
-document.getElementById('step-remove-button').addEventListener('click', () => {
+document.getElementById('step-remove-button').addEventListener('click', async () => {
   if (stepsDraft.length <= 1) {
     setStatus('A scenario needs at least one step. Delete the whole scenario instead if you want to remove it.', true);
     return;
@@ -1599,10 +1712,10 @@ document.getElementById('step-remove-button').addEventListener('click', () => {
   stepsDraft.splice(activeStepIndex, 1);
   activeStepIndex = Math.max(0, activeStepIndex - 1);
   renderStepTabs();
-  loadStepIntoEditor(activeStepIndex);
+  await loadStepIntoEditor(activeStepIndex);
 });
 
-document.getElementById('add-step-button').addEventListener('click', () => {
+document.getElementById('add-step-button').addEventListener('click', async () => {
   let editedBody;
   try {
     editedBody = JSON.parse(bodyEditor.getValue());
@@ -1613,15 +1726,13 @@ document.getElementById('add-step-button').addEventListener('click', () => {
 
   stepsDraft = [
     { name: 'Step 1', request, expect },
-    { name: 'Step 2', request: { method: 'POST', path: '', overrides: {} }, expect: {} },
+    { name: 'Step 2', request: { method: 'POST', path: '', body: {} }, expect: {} },
   ];
   activeStepIndex = 0;
   usingStepsMode = true;
-  document.getElementById('single-step-editor').style.display = 'none';
-  document.getElementById('steps-editor').style.display = 'block';
-  document.getElementById('add-step-button').style.display = 'none';
+  setStepsModeUi(true);
   renderStepTabs();
-  loadStepIntoEditor(0);
+  await loadStepIntoEditor(0);
 });
 
 function updateSetupHint() {
@@ -1645,6 +1756,14 @@ document.getElementById('add-header-row-modal').addEventListener('click', () => 
   renderKeyValueRows(document.getElementById('modal-headers'), scenarioHeaderRows, {
     keyPlaceholder: 'Header name',
     valuePlaceholder: 'Value',
+  });
+});
+
+document.getElementById('add-capture-row-modal').addEventListener('click', () => {
+  stepCaptureRows.push({ key: '', value: '' });
+  renderKeyValueRows(document.getElementById('step-capture'), stepCaptureRows, {
+    keyPlaceholder: 'Variable name',
+    valuePlaceholder: 'e.g. response.body.token',
   });
 });
 
@@ -1786,15 +1905,17 @@ function formatRunTimestamp(iso) {
 }
 
 async function loadGlobalHistory() {
-  historyAllRuns = await api.getHistory();
-
   const filterSelect = document.getElementById('history-suite-filter');
-  const suiteNames = [...new Set(historyAllRuns.map((r) => r.suite))].sort();
+  const suiteNames = suiteList.map((s) => s.name).sort();
   const previousValue = historySuiteFilter;
   filterSelect.innerHTML =
     '<option value="">All suites</option>' + suiteNames.map((s) => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('');
   filterSelect.value = suiteNames.includes(previousValue) ? previousValue : '';
   historySuiteFilter = filterSelect.value;
+
+  const { entries, nextCursor } = await api.getHistory({ suite: historySuiteFilter || undefined, limit: 50 });
+  historyAllRuns = entries;
+  historyNextCursor = nextCursor;
 
   historySubView = 'runs';
   document.getElementById('history-runs-level').style.display = 'block';
@@ -1804,6 +1925,17 @@ async function loadGlobalHistory() {
 
 document.getElementById('history-suite-filter').addEventListener('change', (e) => {
   historySuiteFilter = e.target.value;
+  loadGlobalHistory();
+});
+
+document.getElementById('history-load-more').addEventListener('click', async () => {
+  const { entries, nextCursor } = await api.getHistory({
+    suite: historySuiteFilter || undefined,
+    limit: 50,
+    before: historyNextCursor,
+  });
+  historyAllRuns = [...historyAllRuns, ...entries];
+  historyNextCursor = nextCursor;
   renderHistoryRunsList();
 });
 
@@ -1823,14 +1955,15 @@ function runRowHtml(run) {
 function renderHistoryRunsList() {
   const runsBody = document.getElementById('runs-body');
   const runsEmptyState = document.getElementById('results-empty-state');
-  const visible = historySuiteFilter ? historyAllRuns.filter((r) => r.suite === historySuiteFilter) : historyAllRuns;
-  if (visible.length === 0) {
+  const loadMoreBtn = document.getElementById('history-load-more');
+  loadMoreBtn.style.display = historyNextCursor ? 'block' : 'none';
+  if (historyAllRuns.length === 0) {
     runsBody.innerHTML = '';
     runsEmptyState.style.display = 'flex';
     return;
   }
   runsEmptyState.style.display = 'none';
-  runsBody.innerHTML = visible.map(runRowHtml).join('');
+  runsBody.innerHTML = historyAllRuns.map(runRowHtml).join('');
   runsBody.querySelectorAll('tr[data-file]').forEach((row) => {
     row.addEventListener('click', (e) => {
       if (e.metaKey || e.ctrlKey) {
@@ -1910,6 +2043,13 @@ document.getElementById('history-only-failures').addEventListener('change', (e) 
 });
 
 document.getElementById('history-back-to-runs').addEventListener('click', () => {
+  const activeTab = openTabs.find((t) => t.id === activeTabId);
+  if (activeTab?.type === 'historyRun') {
+    // A standalone run tab has no runs list of its own to reset back to in place — hop to the main
+    // History tab instead (opens it if not already open, activates it if it is).
+    openItem({ type: 'history' }, { newTab: false });
+    return;
+  }
   currentRunFile = null;
   currentRunData = null;
   selectedHistoryScenarioId = null;
@@ -1936,28 +2076,6 @@ function historyStepDetailHtml(step, withHeading) {
     <pre>${escapeHtml((step.matchedLogLines ?? []).join('\n') || '(none)')}</pre>`;
 }
 
-function historyScenarioDetailHtml(result) {
-  if (result.status === 'skipped') {
-    return `<p class="hint">⏭ ${escapeHtml(result.reason ?? 'skipped')}</p>`;
-  }
-  const steps = result.steps?.length ? result.steps : [{ ...result, name: null }];
-  if (steps.length === 1) return historyStepDetailHtml(steps[0], false);
-  return `
-    <p class="hint" style="margin:0 0 8px;">${steps.length} step(s) ran.</p>
-    ${steps
-      .map(
-        (step, i) => `
-      <div class="step-timeline-item">
-        <p class="row" style="justify-content:space-between;">
-          <strong>${escapeHtml(step.name || `Step ${i + 1}`)}</strong>
-          <span class="row">${statusBadge(step.status)}<span class="summary-line">${step.durationMs != null ? `${step.durationMs} ms` : ''}</span></span>
-        </p>
-        ${historyStepDetailHtml(step, false)}
-      </div>`
-      )
-      .join('')}`;
-}
-
 function openHistoryScenarioDetail(id) {
   selectedHistoryScenarioId = id;
   const result = currentRunData.results.find((r) => r.id === id);
@@ -1968,13 +2086,17 @@ function openHistoryScenarioDetail(id) {
   document.getElementById('history-scenario-badges').innerHTML =
     statusBadge(result.status) + (result.durationMs != null ? `<span class="summary-line">${result.durationMs} ms</span>` : '');
 
-  disposeReadOnlyEditors(activeHistoryEditors);
   const detailEl = document.getElementById('history-scenario-detail');
-  detailEl.innerHTML = historyScenarioDetailHtml(result);
+  renderResultInto(
+    detailEl,
+    result,
+    historyStepDetailHtml,
+    { get: () => activeHistoryEditors, set: (e) => (activeHistoryEditors = e) },
+    { singleStepHeading: false } // status/duration already shown in the panel header above
+  );
 
   document.getElementById('history-run-split').classList.add('has-detail');
   document.getElementById('history-scenario-panel').style.display = 'block';
-  activeHistoryEditors = mountReadOnlyJsonViewers(detailEl);
 }
 
 function closeHistoryScenarioPanel() {
@@ -1991,35 +2113,6 @@ document.getElementById('history-scenario-close').addEventListener('click', () =
 });
 
 // ---------- HistoryRun standalone tab: one specific run, opened directly ----------
-
-async function openHistoryRunTab(suiteName, fileName) {
-  const run = await api.getResult(suiteName, fileName);
-  document.getElementById('history-run-tab-title').textContent = `${suiteName} — ${fileName}`;
-  const counts = {};
-  run.results.forEach((r) => { counts[r.status] = (counts[r.status] ?? 0) + 1; });
-  document.getElementById('history-run-tab-summary').textContent =
-    `${formatRunTimestamp(run.startedAt)} — ${run.results.length} total, ${counts.pass ?? 0} pass, ${counts.fail ?? 0} fail, ${counts.error ?? 0} error, ${counts.skipped ?? 0} skipped`;
-
-  const container = document.getElementById('history-run-tab-content');
-  container.innerHTML = `
-    <div class="table-scroll">
-      <table id="history-run-tab-table">
-        <thead><tr><th>ID</th><th>Description</th><th>Status</th><th>Duration</th></tr></thead>
-        <tbody>${run.results.map(historyScenarioRowHtml).join('')}</tbody>
-      </table>
-    </div>
-    <div id="history-run-tab-detail" style="margin-top:16px;"></div>`;
-
-  container.querySelectorAll('tbody tr[data-id]').forEach((row) => {
-    row.addEventListener('click', () => {
-      const result = run.results.find((r) => r.id === row.dataset.id);
-      container.querySelectorAll('tbody tr').forEach((r) => r.classList.toggle('selected', r === row));
-      const detailEl = document.getElementById('history-run-tab-detail');
-      detailEl.innerHTML = historyScenarioDetailHtml(result);
-      mountReadOnlyJsonViewers(detailEl);
-    });
-  });
-}
 
 // ---------- Docs: syntax-highlight the static example snippets in the API reference ----------
 // Hand-rolled rather than pulling in a library — the snippets are small, fixed, known-JS-only text,

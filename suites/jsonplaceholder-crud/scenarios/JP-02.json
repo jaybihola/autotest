@@ -1,0 +1,10 @@
+{
+  "id": "JP-02",
+  "description": "GET /posts/2 — a 'setup' scenario: fires the request, asserts nothing. Shown here purely to demonstrate the feature (a scenario with no assertionCode is valid, e.g. for a warm-up call or establishing state a later scenario depends on).",
+  "request": {
+    "method": "GET",
+    "path": "/posts/2",
+    "body": {}
+  },
+  "expect": {}
+}

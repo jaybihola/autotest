@@ -1,0 +1,13 @@
+{
+  "id": "PE-03",
+  "description": "Scenario-level headers override the suite default — same endpoint as PE-02, different result",
+  "request": {
+    "method": "GET",
+    "path": "/headers",
+    "body": {},
+    "headers": {
+      "X-Suite-Header": "scenario-override"
+    }
+  },
+  "expect": {}
+}

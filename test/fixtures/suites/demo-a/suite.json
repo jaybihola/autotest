@@ -3,19 +3,5 @@
   "baseUrl": "http://localhost:4545",
   "logFile": "/tmp/autotest-fixture-demo-a.log",
   "defaultTimeoutMs": 1000,
-  "scenarios": [
-    {
-      "id": "A-01",
-      "description": "fixture scenario",
-      "request": {
-        "method": "POST",
-        "path": "/example",
-        "template": "example-base.json",
-        "overrides": { "status": "baseline" }
-      },
-      "expect": {
-        "assertionCode": "await assert.logNotContains('validation failed');"
-      }
-    }
-  ]
+  "scenarios": ["A-01"]
 }

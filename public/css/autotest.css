@@ -571,14 +571,10 @@ a.link:hover { text-decoration: underline; }
 
 /* ---------- Multi-step editor + Response step timeline (phase 9) ---------- */
 
-#step-tabs { margin-bottom: 8px; }
-#step-body { font-size: 12px; }
-
-.step-timeline-item {
-  padding: 12px 0;
-  border-top: 1px solid var(--border-subtle);
-}
-.step-timeline-item:first-child { border-top: none; padding-top: 0; }
+#step-tabs-bar { margin-bottom: 16px; }
+#step-tabs-bar #add-step-inline-button { margin-left: auto; }
+#step-name-row { margin-bottom: 16px; }
+.step-result-tabs { margin-bottom: 4px; }
 
 .api-reference summary { cursor: pointer; color: var(--text-dim); font-size: 13px; padding: 4px 0; list-style: none; }
 .api-reference summary::-webkit-details-marker { display: none; }

@@ -1,10 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { validateSuite, assertValid } from '../lib/schema.js';
-import { loadSuite, suiteDir, suiteJsonPath, templatesDirFor, resultsDirFor, listSuiteNames } from '../lib/loadSuite.js';
+import { loadSuite, suiteJsonPath, templatesDirFor, saveSuiteBundle, listSuiteNames } from '../lib/suiteStore.js';
+import { validateSuite } from '../lib/schema.js';
 import { runSuite } from '../lib/runEngine.js';
-import { saveResults, listResults, loadResult } from '../lib/resultsStore.js';
-import { listAllResults } from '../lib/historyStore.js';
+import { saveRun, listHistory, loadRun, listRunsForSuite } from '../lib/historyStore.js';
 import { createRun, recordEvent, finishRun, failRun, getRun } from './runRegistry.js';
 import { streamRun } from './sse.js';
 
@@ -69,7 +68,7 @@ function suiteSummary(suiteName, suite) {
   };
 }
 
-function createRoutes({ suitesDir }) {
+function createRoutes({ suitesDir, historyRoot }) {
   function listSuites() {
     return listSuiteNames(suitesDir).map((suiteName) => {
       try {
@@ -81,7 +80,7 @@ function createRoutes({ suitesDir }) {
     });
   }
 
-  async function handle(req, res, pathname) {
+  async function handle(req, res, pathname, searchParams) {
     const parts = pathname.split('/').filter(Boolean); // e.g. ['api','suites','my-suite','results']
 
     // GET /api/suites
@@ -99,16 +98,15 @@ function createRoutes({ suitesDir }) {
       return sendJson(res, 200, suite);
     }
 
-    // PUT /api/suites/:suite — body is the full suite object; validated before writing. Creates the
-    // suite's folder (and empty templates/ + results/ subfolders) if it doesn't exist yet.
+    // PUT /api/suites/:suite — body is the full assembled suite object (the "bundle"); validated
+    // before writing. saveSuiteBundle splits it onto disk (suite.json meta + scenarios/*.json +
+    // code/*.js + shared/*.js), creating the suite's folder structure if it doesn't exist yet.
     if (req.method === 'PUT' && parts.length === 3 && parts[0] === 'api' && parts[1] === 'suites') {
       const suiteName = safeName(parts[2]);
       const body = await readJsonBody(req);
       const errors = validateSuite(body);
       if (errors.length > 0) return sendJson(res, 400, { errors });
-      fs.mkdirSync(templatesDirFor(suitesDir, suiteName), { recursive: true });
-      fs.mkdirSync(resultsDirFor(suitesDir, suiteName), { recursive: true });
-      fs.writeFileSync(suiteJsonPath(suitesDir, suiteName), JSON.stringify(body, null, 2));
+      saveSuiteBundle(suitesDir, suiteName, body);
       return sendJson(res, 200, { ok: true });
     }
 
@@ -169,7 +167,7 @@ function createRoutes({ suitesDir }) {
       if (!fs.existsSync(suiteJsonPath(suitesDir, suiteName))) {
         return sendJson(res, 400, { error: `suite "${suiteName}" not found` });
       }
-      const { suite, templatesDir, resultsDir } = loadSuite(suitesDir, suiteName);
+      const { suite, templatesDir } = loadSuite(suitesDir, suiteName);
 
       const run = createRun(suiteName, body.filter);
       sendJson(res, 202, { runId: run.runId });
@@ -182,7 +180,7 @@ function createRoutes({ suitesDir }) {
       })
         .then((results) => {
           const finishedAt = new Date().toISOString();
-          const savedPath = saveResults(resultsDir, { suite: suite.name, startedAt, finishedAt, results });
+          const savedPath = saveRun(historyRoot, suiteName, { suite: suite.name, startedAt, finishedAt, results });
           finishRun(run, { results, savedPath });
         })
         .catch((err) => failRun(run, err.message));
@@ -197,11 +195,16 @@ function createRoutes({ suitesDir }) {
       return streamRun(req, res, run);
     }
 
-    // GET /api/history — every suite's runs, tagged with which suite each belongs to, most recent
-    // first. Suite history is global by default; filtering to one suite is a client-side concern
-    // over this one list, not a separate per-suite fetch (see lib/historyStore.js).
+    // GET /api/history?limit=&before=&suite= — a page of every suite's runs, tagged with which suite
+    // each belongs to, most recent first. Suite history is global by default; filtering to one suite
+    // is a `suite` query param resolved server-side against the lightweight history/index.jsonl (see
+    // lib/historyStore.js), not a client-side re-filter of one giant fetched list.
     if (req.method === 'GET' && pathname === '/api/history') {
-      return sendJson(res, 200, listAllResults(suitesDir));
+      const limitParam = Number.parseInt(searchParams.get('limit') ?? '', 10);
+      const limit = Number.isFinite(limitParam) && limitParam > 0 ? limitParam : 50;
+      const before = searchParams.get('before') || undefined;
+      const suite = searchParams.get('suite') || undefined;
+      return sendJson(res, 200, listHistory(historyRoot, { suite, limit, before }));
     }
 
     // GET /api/suites/:suite/results/:fileName — full detail for one run.
@@ -214,9 +217,9 @@ function createRoutes({ suitesDir }) {
     ) {
       const suiteName = safeName(parts[2]);
       const fileName = safeFileName(parts[4]);
-      const filePath = path.join(resultsDirFor(suitesDir, suiteName), fileName);
+      const filePath = path.join(historyRoot, suiteName, fileName);
       if (!fs.existsSync(filePath)) return sendJson(res, 404, { error: `result "${fileName}" not found` });
-      return sendJson(res, 200, loadResult(filePath));
+      return sendJson(res, 200, loadRun(historyRoot, suiteName, fileName));
     }
 
     // GET /api/suites/:suite/scenarios/:scenarioId/history — every past run's result for one
@@ -233,14 +236,12 @@ function createRoutes({ suitesDir }) {
     ) {
       const suiteName = safeName(parts[2]);
       const scenarioId = decodeURIComponent(parts[4]);
-      const files = listResults(resultsDirFor(suitesDir, suiteName));
-      const history = files
-        .map((filePath) => {
-          const run = loadResult(filePath);
+      const history = listRunsForSuite(historyRoot, suiteName)
+        .map(({ fileName, run }) => {
           const result = run.results.find((r) => r.id === scenarioId);
           if (!result) return null;
           return {
-            fileName: path.basename(filePath),
+            fileName,
             startedAt: run.startedAt,
             status: result.status,
             reason: result.reason ?? null,

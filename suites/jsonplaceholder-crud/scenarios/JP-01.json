@@ -1,0 +1,10 @@
+{
+  "id": "JP-01",
+  "description": "GET /posts/1 returns post #1",
+  "request": {
+    "method": "GET",
+    "path": "/posts/1",
+    "body": {}
+  },
+  "expect": {}
+}
