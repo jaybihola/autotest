@@ -38,7 +38,7 @@ const api = {
     };
     return source;
   },
-  getResults: (suiteName) => request('GET', `/api/suites/${encodeURIComponent(suiteName)}/results`),
+  getHistory: () => request('GET', '/api/history'),
   getResult: (suiteName, fileName) =>
     request('GET', `/api/suites/${encodeURIComponent(suiteName)}/results/${encodeURIComponent(fileName)}`),
   getScenarioHistory: (suiteName, scenarioId) =>
