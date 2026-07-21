@@ -1,0 +1,62 @@
+{
+  "name": "postman-echo-headers",
+  "description": "Demo suite against the public https://postman-echo.com echo service — demonstrates suite-level default headers, per-scenario header overrides, and query-string/body echoing. No local service or log file required; every scenario verifies the response via assertionCode. logFile below is a harmless scratch path, unused by any scenario.",
+  "baseUrl": "https://postman-echo.com",
+  "logFile": "/tmp/autotest-postman-echo-headers.log",
+  "defaultTimeoutMs": 5000,
+  "headers": {
+    "X-Suite-Header": "autotest-demo"
+  },
+  "scenarios": [
+    {
+      "id": "PE-01",
+      "description": "GET /get?foo=bar echoes query params under response.body.args",
+      "request": {
+        "method": "GET",
+        "path": "/get?foo=bar",
+        "body": {}
+      },
+      "expect": {
+        "assertionCode": "return response.status === 200 && response.body.args.foo === 'bar';"
+      }
+    },
+    {
+      "id": "PE-02",
+      "description": "GET /headers shows the suite-level default header (X-Suite-Header) arriving unmodified",
+      "request": {
+        "method": "GET",
+        "path": "/headers",
+        "body": {}
+      },
+      "expect": {
+        "assertionCode": "return response.body.headers['x-suite-header'] === 'autotest-demo';"
+      }
+    },
+    {
+      "id": "PE-03",
+      "description": "Scenario-level headers override the suite default — same endpoint as PE-02, different result",
+      "request": {
+        "method": "GET",
+        "path": "/headers",
+        "body": {},
+        "headers": { "X-Suite-Header": "scenario-override" }
+      },
+      "expect": {
+        "assertionCode": "return response.body.headers['x-suite-header'] === 'scenario-override';"
+      }
+    },
+    {
+      "id": "PE-04",
+      "description": "POST /post echoes the JSON body back under response.body.json",
+      "request": {
+        "method": "POST",
+        "path": "/post",
+        "template": "echo-base.json",
+        "overrides": { "note": "hello from autotest" }
+      },
+      "expect": {
+        "assertionCode": "return response.status === 200 && response.body.json.note === 'hello from autotest';"
+      }
+    }
+  ]
+}

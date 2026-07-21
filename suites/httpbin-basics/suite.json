@@ -1,0 +1,75 @@
+{
+  "name": "httpbin-basics",
+  "description": "Demo suite against the public https://httpbin.org echo/status-code service — no local service or log file required. Since httpbin doesn't write to a log autotest can tail, every scenario here verifies the response itself via assertionCode rather than logContains/logNotContains. logFile below is a harmless scratch path, unused by any scenario.",
+  "baseUrl": "https://httpbin.org",
+  "logFile": "/tmp/autotest-httpbin-basics.log",
+  "defaultTimeoutMs": 5000,
+  "scenarios": [
+    {
+      "id": "HB-01",
+      "description": "GET /status/200 returns 200",
+      "request": {
+        "method": "GET",
+        "path": "/status/200",
+        "body": {}
+      },
+      "expect": {
+        "assertionCode": "return response.status === 200;"
+      }
+    },
+    {
+      "id": "HB-02",
+      "description": "GET /status/404 returns 404 (an expected-error-path scenario, not a bug)",
+      "request": {
+        "method": "GET",
+        "path": "/status/404",
+        "body": {}
+      },
+      "expect": {
+        "assertionCode": "return response.status === 404;"
+      }
+    },
+    {
+      "id": "HB-03",
+      "description": "POST /post echoes the JSON body back under response.body.json",
+      "request": {
+        "method": "POST",
+        "path": "/post",
+        "template": "echo-base.json",
+        "overrides": { "value": 42 }
+      },
+      "expect": {
+        "assertionCode": "return response.status === 200 && response.body.json.scenario === 'baseline' && response.body.json.value === 42;"
+      }
+    },
+    {
+      "id": "HB-04",
+      "description": "Two-step scenario: step 1 captures a value from its response, step 2 sends it back via ${vars.capturedUserId} — demonstrates capture/vars chaining within a scenario",
+      "steps": [
+        {
+          "name": "first request",
+          "request": {
+            "method": "POST",
+            "path": "/post",
+            "template": "echo-base.json",
+            "overrides": { "scenario": "chained", "userId": 555 }
+          },
+          "expect": {},
+          "capture": { "capturedUserId": "response.body.json.userId" }
+        },
+        {
+          "name": "reuse captured value",
+          "request": {
+            "method": "POST",
+            "path": "/post",
+            "template": "echo-base.json",
+            "overrides": { "scenario": "chained-followup", "userId": "${vars.capturedUserId}" }
+          },
+          "expect": {
+            "assertionCode": "return response.body.json.userId === 555 && response.body.json.scenario === 'chained-followup';"
+          }
+        }
+      ]
+    }
+  ]
+}

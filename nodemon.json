@@ -1,0 +1,6 @@
+{
+  "watch": ["bin", "lib", "server", "public"],
+  "ext": "js,json,html,css",
+  "ignore": ["test/**"],
+  "delay": 300
+}

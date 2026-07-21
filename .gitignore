@@ -1,0 +1,25 @@
+node_modules/
+
+# Internal-only docs (design rationale, agent-authoring spec) — kept locally, never pushed.
+/local-docs/
+
+# Per-run output — permanent locally, but disposable/regenerable, not versioned.
+suites/*/results/*.json
+
+# OS cruft
+.DS_Store
+Thumbs.db
+
+# Editor cruft
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+
+# npm logs
+npm-debug.log*
+
+# Env files — this tool doesn't require one today, but don't let a local one slip in
+.env
+.env.local

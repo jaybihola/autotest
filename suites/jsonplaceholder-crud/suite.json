@@ -1,0 +1,56 @@
+{
+  "name": "jsonplaceholder-crud",
+  "description": "Demo suite against the public https://jsonplaceholder.typicode.com fake REST API — demonstrates a GET/POST/PUT flow, a no-op 'setup' scenario, and dependsOn gating a later scenario on an earlier one's success. It's a fake API (writes aren't persisted — POST always echoes back id 101, and JP-04's dependsOn is illustrative rather than load-bearing since JP-03 always succeeds), but the shapes and mechanics are real. No local service or log file required; logFile below is a harmless scratch path, unused by any scenario.",
+  "baseUrl": "https://jsonplaceholder.typicode.com",
+  "logFile": "/tmp/autotest-jsonplaceholder-crud.log",
+  "defaultTimeoutMs": 5000,
+  "scenarios": [
+    {
+      "id": "JP-01",
+      "description": "GET /posts/1 returns post #1",
+      "request": {
+        "method": "GET",
+        "path": "/posts/1",
+        "body": {}
+      },
+      "expect": {
+        "assertionCode": "return response.status === 200 && response.body.id === 1 && typeof response.body.title === 'string';"
+      }
+    },
+    {
+      "id": "JP-02",
+      "description": "GET /posts/2 — a 'setup' scenario: fires the request, asserts nothing. Shown here purely to demonstrate the feature (a scenario with no logContains/logNotContains/assertionCode is valid, e.g. for a warm-up call or establishing state a later scenario depends on).",
+      "request": {
+        "method": "GET",
+        "path": "/posts/2",
+        "body": {}
+      },
+      "expect": {}
+    },
+    {
+      "id": "JP-03",
+      "description": "POST /posts creates a new post",
+      "request": {
+        "method": "POST",
+        "path": "/posts",
+        "template": "create-post.json"
+      },
+      "expect": {
+        "assertionCode": "return response.status === 201 && response.body.title === 'Hello from autotest';"
+      }
+    },
+    {
+      "id": "JP-04",
+      "description": "PUT /posts/1 updates a post — depends on JP-03, so it's skipped (not run) if creation didn't pass first",
+      "dependsOn": ["JP-03"],
+      "request": {
+        "method": "PUT",
+        "path": "/posts/1",
+        "template": "update-post.json"
+      },
+      "expect": {
+        "assertionCode": "return response.status === 200 && response.body.id === 1;"
+      }
+    }
+  ]
+}

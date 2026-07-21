@@ -1,0 +1,21 @@
+{
+  "name": "demo-b",
+  "baseUrl": "http://localhost:4545",
+  "logFile": "/tmp/autotest-fixture-demo-b.log",
+  "defaultTimeoutMs": 1000,
+  "scenarios": [
+    {
+      "id": "B-01",
+      "description": "fixture scenario",
+      "request": {
+        "method": "POST",
+        "path": "/example",
+        "template": "example-base.json",
+        "overrides": { "status": "baseline" }
+      },
+      "expect": {
+        "logNotContains": ["validation failed"]
+      }
+    }
+  ]
+}

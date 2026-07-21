@@ -1,0 +1,44 @@
+// Thin fetch() wrapper shared by workbench.js.
+// Every suite is a self-contained folder — templates and results are always addressed under
+// /api/suites/:suite/... , never as a separate global collection.
+
+async function request(method, url, body) {
+  const res = await fetch(url, {
+    method,
+    headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  const data = text ? JSON.parse(text) : null;
+  if (!res.ok) {
+    const err = new Error(data?.error ?? `${method} ${url} failed (${res.status})`);
+    err.status = res.status;
+    err.body = data;
+    throw err;
+  }
+  return data;
+}
+
+const api = {
+  getSuites: () => request('GET', '/api/suites'),
+  getSuite: (name) => request('GET', `/api/suites/${encodeURIComponent(name)}`),
+  saveSuite: (name, suite) => request('PUT', `/api/suites/${encodeURIComponent(name)}`, suite),
+  getTemplates: (suiteName) => request('GET', `/api/suites/${encodeURIComponent(suiteName)}/templates`),
+  getTemplate: (suiteName, templateName) =>
+    request('GET', `/api/suites/${encodeURIComponent(suiteName)}/templates/${encodeURIComponent(templateName)}`),
+  saveTemplate: (suiteName, templateName, body) =>
+    request('PUT', `/api/suites/${encodeURIComponent(suiteName)}/templates/${encodeURIComponent(templateName)}`, body),
+  startRun: (suite, filter) => request('POST', '/api/runs', { suite, filter }),
+  streamRun: (runId, onEvent) => {
+    const source = new EventSource(`/api/runs/${encodeURIComponent(runId)}/events`);
+    source.onmessage = (msg) => {
+      const event = JSON.parse(msg.data);
+      onEvent(event);
+      if (event.type === 'stream:end') source.close();
+    };
+    return source;
+  },
+  getResults: (suiteName) => request('GET', `/api/suites/${encodeURIComponent(suiteName)}/results`),
+  getResult: (suiteName, fileName) =>
+    request('GET', `/api/suites/${encodeURIComponent(suiteName)}/results/${encodeURIComponent(fileName)}`),
+};

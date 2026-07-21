@@ -1,0 +1,19 @@
+{
+  "name": "autotest",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Generic scenario-runner: fire HTTP requests, verify outcomes against a log file.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test \"test/**/*.test.js\"",
+    "run": "node bin/run.js",
+    "serve": "node bin/serve.js",
+    "dev": "nodemon bin/serve.js"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.14"
+  }
+}
