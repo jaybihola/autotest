@@ -1,0 +1,1 @@
+assert(response.body.headers['x-suite-header']).toBe('scenario-override');

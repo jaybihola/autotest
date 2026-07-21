@@ -1,0 +1,35 @@
+{
+  "id": "HB-04",
+  "description": "Two-step scenario: step 1 captures a value from its response, step 2 sends it back via ${vars.capturedUserId} — demonstrates capture/vars chaining within a scenario",
+  "steps": [
+    {
+      "name": "first request",
+      "request": {
+        "method": "POST",
+        "path": "/post",
+        "template": "echo-base.json",
+        "overrides": {
+          "scenario": "chained",
+          "userId": 555
+        }
+      },
+      "expect": {},
+      "capture": {
+        "capturedUserId": "response.body.json.userId"
+      }
+    },
+    {
+      "name": "reuse captured value",
+      "request": {
+        "method": "POST",
+        "path": "/post",
+        "template": "echo-base.json",
+        "overrides": {
+          "scenario": "chained-followup",
+          "userId": "${vars.capturedUserId}"
+        }
+      },
+      "expect": {}
+    }
+  ]
+}

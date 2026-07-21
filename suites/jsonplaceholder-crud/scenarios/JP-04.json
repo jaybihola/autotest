@@ -1,0 +1,13 @@
+{
+  "id": "JP-04",
+  "description": "PUT /posts/1 updates a post — depends on JP-03, so it's skipped (not run) if creation didn't pass first",
+  "dependsOn": [
+    "JP-03"
+  ],
+  "request": {
+    "method": "PUT",
+    "path": "/posts/1",
+    "template": "update-post.json"
+  },
+  "expect": {}
+}

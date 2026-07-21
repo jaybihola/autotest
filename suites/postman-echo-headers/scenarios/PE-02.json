@@ -1,0 +1,10 @@
+{
+  "id": "PE-02",
+  "description": "GET /headers shows the suite-level default header (X-Suite-Header) arriving unmodified",
+  "request": {
+    "method": "GET",
+    "path": "/headers",
+    "body": {}
+  },
+  "expect": {}
+}

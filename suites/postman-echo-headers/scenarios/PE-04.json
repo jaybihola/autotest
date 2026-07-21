@@ -1,0 +1,13 @@
+{
+  "id": "PE-04",
+  "description": "POST /post echoes the JSON body back under response.body.json",
+  "request": {
+    "method": "POST",
+    "path": "/post",
+    "template": "echo-base.json",
+    "overrides": {
+      "note": "hello from autotest"
+    }
+  },
+  "expect": {}
+}

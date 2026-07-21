@@ -5,83 +5,9 @@
   "logFile": "/tmp/autotest-httpbin-basics.log",
   "defaultTimeoutMs": 5000,
   "scenarios": [
-    {
-      "id": "HB-01",
-      "description": "GET /status/200 returns 200",
-      "request": {
-        "method": "GET",
-        "path": "/status/200",
-        "headers": {},
-        "body": {}
-      },
-      "expect": {
-        "assertionCode": "assert(response.status).toBe(200);"
-      }
-    },
-    {
-      "id": "HB-02",
-      "description": "GET /status/404 returns 404 (an expected-error-path scenario, not a bug)",
-      "request": {
-        "method": "GET",
-        "path": "/status/404",
-        "headers": {},
-        "body": {}
-      },
-      "expect": {
-        "assertionCode": "assert(response.status).toBe(404);"
-      }
-    },
-    {
-      "id": "HB-03",
-      "description": "POST /post echoes the JSON body back under response.body.json",
-      "request": {
-        "method": "POST",
-        "path": "/post",
-        "template": "echo-base.json",
-        "overrides": {
-          "value": 42
-        }
-      },
-      "expect": {
-        "assertionCode": "assert(response.status).toBe(200);\nassert(response.body.json.scenario).toBe('baseline');\nassert(response.body.json.value).toBe(42);"
-      }
-    },
-    {
-      "id": "HB-04",
-      "description": "Two-step scenario: step 1 captures a value from its response, step 2 sends it back via ${vars.capturedUserId} — demonstrates capture/vars chaining within a scenario",
-      "steps": [
-        {
-          "name": "first request",
-          "request": {
-            "method": "POST",
-            "path": "/post",
-            "template": "echo-base.json",
-            "overrides": {
-              "scenario": "chained",
-              "userId": 555
-            }
-          },
-          "expect": {},
-          "capture": {
-            "capturedUserId": "response.body.json.userId"
-          }
-        },
-        {
-          "name": "reuse captured value",
-          "request": {
-            "method": "POST",
-            "path": "/post",
-            "template": "echo-base.json",
-            "overrides": {
-              "scenario": "chained-followup",
-              "userId": "${vars.capturedUserId}"
-            }
-          },
-          "expect": {
-            "assertionCode": "assert(response.body.json.userId).toBe(555);\nassert(response.body.json.scenario).toBe('chained-followup');"
-          }
-        }
-      ]
-    }
+    "HB-01",
+    "HB-02",
+    "HB-03",
+    "HB-04"
   ]
 }

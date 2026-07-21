@@ -50,14 +50,14 @@ function parseArgs(argv) {
 
 const { port } = parseArgs(process.argv.slice(2));
 
-const routes = createRoutes({ suitesDir: path.join(ROOT, 'suites') });
+const routes = createRoutes({ suitesDir: path.join(ROOT, 'suites'), historyRoot: path.join(ROOT, 'history') });
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
 
   if (url.pathname.startsWith('/api/')) {
     try {
-      await routes(req, res, url.pathname);
+      await routes(req, res, url.pathname, url.searchParams);
     } catch (err) {
       if (!res.headersSent) {
         res.writeHead(500, { 'Content-Type': 'application/json' });

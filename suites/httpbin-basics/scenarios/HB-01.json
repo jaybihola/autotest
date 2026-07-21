@@ -1,0 +1,11 @@
+{
+  "id": "HB-01",
+  "description": "GET /status/200 returns 200",
+  "request": {
+    "method": "GET",
+    "path": "/status/200",
+    "headers": {},
+    "body": {}
+  },
+  "expect": {}
+}

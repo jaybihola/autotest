@@ -1,0 +1,1 @@
+await assert.logNotContains('validation failed');

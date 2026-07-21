@@ -1,0 +1,10 @@
+{
+  "id": "JP-03",
+  "description": "POST /posts creates a new post",
+  "request": {
+    "method": "POST",
+    "path": "/posts",
+    "template": "create-post.json"
+  },
+  "expect": {}
+}

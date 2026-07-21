@@ -38,7 +38,14 @@ const api = {
     };
     return source;
   },
-  getHistory: () => request('GET', '/api/history'),
+  getHistory: ({ suite, limit, before } = {}) => {
+    const params = new URLSearchParams();
+    if (suite) params.set('suite', suite);
+    if (limit) params.set('limit', String(limit));
+    if (before) params.set('before', before);
+    const qs = params.toString();
+    return request('GET', `/api/history${qs ? `?${qs}` : ''}`);
+  },
   getResult: (suiteName, fileName) =>
     request('GET', `/api/suites/${encodeURIComponent(suiteName)}/results/${encodeURIComponent(fileName)}`),
   getScenarioHistory: (suiteName, scenarioId) =>

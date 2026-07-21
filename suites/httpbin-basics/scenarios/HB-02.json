@@ -1,0 +1,11 @@
+{
+  "id": "HB-02",
+  "description": "GET /status/404 returns 404 (an expected-error-path scenario, not a bug)",
+  "request": {
+    "method": "GET",
+    "path": "/status/404",
+    "headers": {},
+    "body": {}
+  },
+  "expect": {}
+}
