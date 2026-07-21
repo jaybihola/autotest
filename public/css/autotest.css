@@ -580,12 +580,66 @@ a.link:hover { text-decoration: underline; }
 }
 .step-timeline-item:first-child { border-top: none; padding-top: 0; }
 
-.api-reference summary { cursor: pointer; color: var(--text-dim); font-size: 13px; padding: 4px 0; }
+.api-reference summary { cursor: pointer; color: var(--text-dim); font-size: 13px; padding: 4px 0; list-style: none; }
+.api-reference summary::-webkit-details-marker { display: none; }
 .api-reference summary:hover { color: var(--text); }
-.api-reference-body { margin-top: 10px; }
-.api-scope-table { font-size: 12px; }
-.api-scope-table code { color: var(--accent); }
-.api-reference-body pre { margin: 4px 0; }
+.api-reference summary::before { content: '📖 '; }
+
+/* Opened, the reference floats free of the form instead of pushing the Tests sub-tab open and
+   forcing it to scroll — position:fixed takes it out of document flow entirely, with its own
+   internal scroll region, and deliberately has no dimming backdrop (unlike .modal-overlay) so the
+   scenario editor/code editor underneath stays fully clickable and editable while it's open. Only
+   dismissed explicitly (the close button, or the summary's native toggle), never by outside clicks
+   — that's the point, it's meant to stay open for reference while you keep working. */
+.api-reference[open] .api-reference-body {
+  position: fixed;
+  top: 64px;
+  right: 20px;
+  width: 380px;
+  max-height: calc(100vh - 90px);
+  overflow-y: auto;
+  z-index: 60;
+  margin-top: 0;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 14px 16px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+
+.api-ref-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.api-ref-section h2 { margin: 14px 0 6px; }
+.api-ref-section:first-of-type h2 { margin-top: 0; }
+
+.chip-row { display: flex; flex-wrap: wrap; gap: 5px; margin: 4px 0; }
+.chip-row code {
+  background: var(--bg-input);
+  border-radius: 4px;
+  padding: 2px 6px;
+  font-size: 11px;
+  color: var(--accent);
+}
+
+.api-reference-body pre { margin: 4px 0; font-size: 12px; }
+
+/* Token colors lifted directly from the live CodeMirror instance's own material-darker theme (see
+   highlightJsSnippet() in workbench.js) — the static example snippets end up looking exactly like
+   what you'd see typing the same code into the real assertion-code editor, not an approximation. */
+.tok-keyword, .tok-property { color: rgb(199, 146, 234); }
+.tok-variable { color: rgb(240, 113, 120); }
+.tok-number { color: rgb(255, 83, 112); }
+.tok-string { color: rgb(195, 232, 141); }
+.tok-operator { color: rgb(137, 221, 255); }
+.tok-atom { color: rgb(247, 140, 108); }
+.tok-comment { color: rgb(84, 84, 84); }
 .api-reference-body pre code { color: var(--text); }
 
 .request-line select#modal-template { flex: 1 1 auto; max-width: 260px; }
@@ -672,10 +726,25 @@ a.link:hover { text-decoration: underline; }
 
 /* ---------- Asserts breakdown (Response pane + history detail panel) ---------- */
 
+.asserts-collapsible { margin-bottom: 8px; }
+.asserts-collapsible summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 4px 0;
+}
+.asserts-collapsible[open] summary { margin-bottom: 6px; }
+.asserts-collapsible summary::marker { color: var(--text-dim); }
+
+.asserts-summary-pass { color: var(--pass); }
+.asserts-summary-fail { color: var(--fail); }
+.asserts-summary-error { color: var(--error); }
+
 .asserts-table { margin-bottom: 8px; }
 .asserts-table code { font-family: var(--mono); font-size: 12px; }
-.assert-row.assert-fail td { color: var(--fail); }
-.assert-row.assert-error td { color: var(--error); }
+.assert-row.assert-pass td { background: rgba(110, 231, 135, 0.06); }
+.assert-row.assert-fail td { background: rgba(255, 107, 107, 0.08); color: var(--fail); }
+.assert-row.assert-error td { background: rgba(245, 194, 107, 0.08); color: var(--error); }
 
 .tag-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
 .tag {

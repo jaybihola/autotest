@@ -39,7 +39,7 @@ test('runSuite end-to-end: passes a baseline scenario and a mismatch scenario ag
         id: 'EX-01',
         description: 'baseline, no mismatch',
         request: { method: 'POST', path: '/example', template: 'example-base.json', overrides: { status: 'baseline' } },
-        expect: { logNotContains: ['validation failed'], timeoutMs: 1000 },
+        expect: { assertionCode: "await assert.logNotContains('validation failed', { timeoutMs: 1000 });" },
       },
       {
         id: 'EX-02',
@@ -50,7 +50,7 @@ test('runSuite end-to-end: passes a baseline scenario and a mismatch scenario ag
           template: 'example-base.json',
           overrides: { status: 'mismatch' },
         },
-        expect: { logContains: ['validation failed', 'quantity'] },
+        expect: { assertionCode: "await assert.logContains('validation failed');\nawait assert.logContains('quantity');" },
       },
     ]);
 
@@ -77,13 +77,16 @@ test('runSuite end-to-end: fails when a mismatch scenario is expected to be clea
           template: 'example-base.json',
           overrides: { status: 'mismatch' },
         },
-        expect: { logNotContains: ['validation failed'], timeoutMs: 500 },
+        expect: { assertionCode: "await assert.logNotContains('validation failed', { timeoutMs: 500 });" },
       },
     ]);
 
     const results = await runSuite(suite, { templatesDir: TEMPLATES_DIR });
     assert.equal(results[0].status, 'fail');
-    assert.match(results[0].reason, /logNotContains matched/);
+    assert.match(results[0].reason, /logNotContains/);
+    const logAssert = results[0].asserts.find((a) => a.type === 'logNotContains');
+    assert.equal(logAssert.status, 'fail');
+    assert.match(logAssert.actual, /validation failed/);
   });
 });
 
@@ -95,7 +98,7 @@ test('runSuite reports onProgress events for start and done', async () => {
         id: 'EX-01',
         description: 'baseline',
         request: { method: 'POST', path: '/example', template: 'example-base.json', overrides: {} },
-        expect: { logNotContains: ['validation failed'], timeoutMs: 500 },
+        expect: { assertionCode: "await assert.logNotContains('validation failed', { timeoutMs: 500 });" },
       },
     ]);
 
@@ -105,7 +108,7 @@ test('runSuite reports onProgress events for start and done', async () => {
   });
 });
 
-test('runSuite: inline assertionCode runs against the real request/response and can fail a scenario', async () => {
+test('runSuite: inline assertionCode runs against the real request/response and records itemized asserts', async () => {
   const logFile = tempLogFile();
   await withMockServer(logFile, async (baseUrl) => {
     const suite = suiteFor(baseUrl, logFile, [
@@ -113,45 +116,149 @@ test('runSuite: inline assertionCode runs against the real request/response and 
         id: 'AC-01',
         description: 'inline assertion checks response body',
         request: { method: 'POST', path: '/example', template: 'example-base.json', overrides: { status: 'baseline' } },
-        expect: { timeoutMs: 500, assertionCode: 'return response.body.status === "baseline";' },
+        expect: { assertionCode: "assert(response.body.status).toBe('baseline');" },
       },
       {
         id: 'AC-02',
         description: 'inline assertion deliberately fails',
         request: { method: 'POST', path: '/example', template: 'example-base.json', overrides: { status: 'baseline' } },
-        expect: { timeoutMs: 500, assertionCode: 'return response.body.status === "wrong-value";' },
+        expect: { assertionCode: "assert(response.body.status).toBe('wrong-value');" },
       },
       {
         id: 'AC-03',
         description: 'inline assertion throws',
         request: { method: 'POST', path: '/example', template: 'example-base.json', overrides: { status: 'baseline' } },
-        expect: { timeoutMs: 500, assertionCode: 'throw new Error("boom");' },
+        expect: { assertionCode: 'throw new Error("boom");' },
+      },
+      {
+        id: 'AC-04',
+        description: 'unmigrated old-style return-based code makes no assert() calls',
+        request: { method: 'POST', path: '/example', template: 'example-base.json', overrides: { status: 'baseline' } },
+        expect: { assertionCode: 'return true;' },
       },
     ]);
 
     const results = await runSuite(suite, { templatesDir: TEMPLATES_DIR });
     assert.equal(results[0].status, 'pass');
     assert.equal(results[1].status, 'fail');
-    assert.match(results[1].reason, /assertion returned false/);
+    assert.match(results[1].reason, /response\.body\.status/);
     assert.equal(results[2].status, 'error');
-    assert.match(results[2].reason, /assertion threw: boom/);
+    assert.match(results[2].reason, /threw: boom/);
+    assert.equal(results[3].status, 'error');
+    assert.match(results[3].reason, /made no assert/);
 
-    const passAssert = results[0].asserts.find((a) => a.type === 'assertionCode');
+    const passAssert = results[0].asserts.find((a) => a.type === 'assert');
     assert.equal(passAssert.status, 'pass');
-    assert.equal(passAssert.expected, true);
-    assert.equal(passAssert.actual, true);
+    assert.equal(passAssert.matcher, 'toBe');
+    assert.equal(passAssert.expected, 'baseline');
+    assert.equal(passAssert.actual, 'baseline');
 
-    const failAssert = results[1].asserts.find((a) => a.type === 'assertionCode');
+    const failAssert = results[1].asserts.find((a) => a.type === 'assert');
     assert.equal(failAssert.status, 'fail');
-    assert.equal(failAssert.actual, false);
+    assert.equal(failAssert.actual, 'baseline');
+    assert.equal(failAssert.expected, 'wrong-value');
 
-    const errorAssert = results[2].asserts.find((a) => a.type === 'assertionCode');
+    const errorAssert = results[2].asserts.find((a) => a.type === 'error');
     assert.equal(errorAssert.status, 'error');
     assert.match(errorAssert.actual, /threw: boom/);
+
+    assert.deepEqual(results[3].asserts, []);
   });
 });
 
-test('runSuite: inline assertionCode can call a suite-level shared assertion via shared.<name>()', async () => {
+test('runSuite: all checks in a block run despite an earlier failure', async () => {
+  const logFile = tempLogFile();
+  await withMockServer(logFile, async (baseUrl) => {
+    const suite = suiteFor(baseUrl, logFile, [
+      {
+        id: 'ALL-01',
+        description: 'first check fails, second still runs and passes',
+        request: { method: 'POST', path: '/example', template: 'example-base.json', overrides: {} },
+        expect: { assertionCode: 'assert(1).toBe(2);\nassert(3).toBe(3);' },
+      },
+    ]);
+
+    const results = await runSuite(suite, { templatesDir: TEMPLATES_DIR });
+    assert.equal(results[0].status, 'fail');
+    assert.equal(results[0].asserts.length, 2);
+    assert.equal(results[0].asserts[0].status, 'fail');
+    assert.equal(results[0].asserts[1].status, 'pass');
+  });
+});
+
+test('runSuite: a thrown error halts remaining checks in the same block', async () => {
+  const logFile = tempLogFile();
+  await withMockServer(logFile, async (baseUrl) => {
+    const suite = suiteFor(baseUrl, logFile, [
+      {
+        id: 'THROW-01',
+        description: 'a bug in the scenario\'s own code halts later checks',
+        request: { method: 'POST', path: '/example', template: 'example-base.json', overrides: {} },
+        expect: { assertionCode: 'assert(1).toBe(1);\nnonexistentVar.foo;\nassert(2).toBe(2);' },
+      },
+    ]);
+
+    const results = await runSuite(suite, { templatesDir: TEMPLATES_DIR });
+    assert.equal(results[0].status, 'error');
+    assert.equal(results[0].asserts.length, 2);
+    assert.equal(results[0].asserts[0].type, 'assert');
+    assert.equal(results[0].asserts[0].status, 'pass');
+    assert.equal(results[0].asserts[1].type, 'error');
+  });
+});
+
+test('runSuite: negation via .not', async () => {
+  const logFile = tempLogFile();
+  await withMockServer(logFile, async (baseUrl) => {
+    const suite = suiteFor(baseUrl, logFile, [
+      {
+        id: 'NOT-01',
+        description: 'not.toBe passes when values differ',
+        request: { method: 'POST', path: '/example', template: 'example-base.json', overrides: {} },
+        expect: { assertionCode: 'assert(response.status).not.toBe(500);' },
+      },
+      {
+        id: 'NOT-02',
+        description: 'not.toBe fails when values match',
+        request: { method: 'POST', path: '/example', template: 'example-base.json', overrides: {} },
+        expect: { assertionCode: 'assert(response.status).not.toBe(200);' },
+      },
+    ]);
+
+    const results = await runSuite(suite, { templatesDir: TEMPLATES_DIR });
+    assert.equal(results[0].status, 'pass');
+    assert.equal(results[1].status, 'fail');
+    const notAssert = results[1].asserts.find((a) => a.type === 'assert');
+    assert.equal(notAssert.negated, true);
+  });
+});
+
+test('runSuite: two independent log-check calls do not require chronological call order', async () => {
+  const logFile = tempLogFile();
+  await withMockServer(logFile, async (baseUrl) => {
+    const suite = suiteFor(baseUrl, logFile, [
+      {
+        id: 'ORDER-01',
+        description: 'checks "quantity" (2nd line) before "scenario status" (1st line) — both still pass',
+        request: {
+          method: 'POST',
+          path: '/example',
+          template: 'example-base.json',
+          overrides: { status: 'mismatch' },
+        },
+        expect: {
+          assertionCode: "await assert.logContains('quantity');\nawait assert.logContains('scenario status');",
+        },
+      },
+    ]);
+
+    const results = await runSuite(suite, { templatesDir: TEMPLATES_DIR });
+    assert.equal(results[0].status, 'pass');
+    assert.equal(results[0].asserts.every((a) => a.status === 'pass'), true);
+  });
+});
+
+test('runSuite: inline assertionCode can call a suite-level shared assertion via await shared.<name>()', async () => {
   const logFile = tempLogFile();
   await withMockServer(logFile, async (baseUrl) => {
     const suite = suiteFor(baseUrl, logFile, [
@@ -159,23 +266,31 @@ test('runSuite: inline assertionCode can call a suite-level shared assertion via
         id: 'AR-01',
         description: 'calls a shared assertion from inline code',
         request: { method: 'POST', path: '/example', template: 'example-base.json', overrides: { status: 'baseline' } },
-        expect: { timeoutMs: 500, assertionCode: 'return shared.checkBaselineStatus(request, response, matchedLogLines);' },
+        expect: { assertionCode: 'await shared.checkBaselineStatus(request, response, matchedLogLines);' },
       },
       {
         id: 'AR-02',
         description: 'combines a shared assertion with its own extra check',
         request: { method: 'POST', path: '/example', template: 'example-base.json', overrides: { status: 'baseline' } },
         expect: {
-          timeoutMs: 500,
-          assertionCode: 'return shared.checkBaselineStatus(request, response, matchedLogLines) && response.status === 200;',
+          assertionCode:
+            'await shared.checkBaselineStatus(request, response, matchedLogLines);\nassert(response.status).toBe(200);',
         },
       },
     ]);
-    suite.sharedAssertions = { checkBaselineStatus: 'return response.body.status === "baseline";' };
+    suite.sharedAssertions = { checkBaselineStatus: "assert(response.body.status).toBe('baseline');" };
 
     const results = await runSuite(suite, { templatesDir: TEMPLATES_DIR });
     assert.equal(results[0].status, 'pass');
     assert.equal(results[1].status, 'pass');
+
+    const sharedAssert = results[0].asserts.find((a) => a.source === 'shared:checkBaselineStatus');
+    assert.ok(sharedAssert, 'expected an asserts entry tagged with the shared assertion name');
+    assert.equal(sharedAssert.status, 'pass');
+
+    assert.equal(results[1].asserts.length, 2);
+    assert.equal(results[1].asserts[0].source, 'shared:checkBaselineStatus');
+    assert.equal(results[1].asserts[1].source, 'inline');
   });
 });
 
@@ -186,7 +301,7 @@ test('runSuite filter selects a subset of scenarios by id glob', async () => {
       id,
       description: id,
       request: { method: 'POST', path: '/example', template: 'example-base.json', overrides: {} },
-      expect: { logNotContains: ['validation failed'], timeoutMs: 500 },
+      expect: { assertionCode: "await assert.logNotContains('validation failed', { timeoutMs: 500 });" },
     });
     const suite = suiteFor(baseUrl, logFile, [scenario('SC-01'), scenario('SC-02'), scenario('OTHER-02')]);
 
@@ -208,7 +323,7 @@ test('runSuite: multi-step scenario captures a value and passes it to a later st
           {
             name: 'first',
             request: { method: 'POST', path: '/example', template: 'example-base.json', overrides: { status: 'baseline' } },
-            expect: { timeoutMs: 500 },
+            expect: {},
             capture: { capturedStatus: 'response.body.status' },
           },
           {
@@ -219,7 +334,7 @@ test('runSuite: multi-step scenario captures a value and passes it to a later st
               template: 'example-base.json',
               overrides: { status: '${vars.capturedStatus}' },
             },
-            expect: { timeoutMs: 500, assertionCode: 'return response.body.status === "baseline";' },
+            expect: { assertionCode: "assert(response.body.status).toBe('baseline');" },
           },
         ],
       },
@@ -250,7 +365,7 @@ test('runSuite: multi-step scenario stops after a failing step — later steps d
               template: 'example-base.json',
               overrides: { status: 'mismatch' },
             },
-            expect: { logNotContains: ['validation failed'], timeoutMs: 300 },
+            expect: { assertionCode: "await assert.logNotContains('validation failed', { timeoutMs: 300 });" },
           },
           {
             name: 'second',
@@ -280,14 +395,14 @@ test('runSuite: a scenario is skipped when a dependency did not pass', async () 
           template: 'example-base.json',
           overrides: { status: 'mismatch' },
         },
-        expect: { logNotContains: ['validation failed'], timeoutMs: 300 },
+        expect: { assertionCode: "await assert.logNotContains('validation failed', { timeoutMs: 300 });" },
       },
       {
         id: 'DEP-02',
         description: 'depends on DEP-01',
         dependsOn: ['DEP-01'],
         request: { method: 'POST', path: '/example', template: 'example-base.json', overrides: {} },
-        expect: { timeoutMs: 300 },
+        expect: {},
       },
     ]);
 
@@ -309,7 +424,7 @@ test('runSuite: skip:true scenario never sends a request', async () => {
         description: 'manually skipped',
         skip: true,
         request: { method: 'POST', path: '/example', template: 'example-base.json', overrides: {} },
-        expect: { timeoutMs: 300 },
+        expect: {},
       },
     ]);
 
@@ -329,7 +444,7 @@ test('runSuite filter auto-includes transitive dependencies of the filtered-in s
       description: id,
       ...(dependsOn ? { dependsOn } : {}),
       request: { method: 'POST', path: '/example', template: 'example-base.json', overrides: {} },
-      expect: { timeoutMs: 300 },
+      expect: {},
     });
     const suite = suiteFor(baseUrl, logFile, [
       scenario('DEPA-01'),

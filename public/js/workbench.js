@@ -408,28 +408,6 @@ function renderKeyValueRows(container, rows, { keyPlaceholder, valuePlaceholder 
   });
 }
 
-function renderTags(container, items, onChange) {
-  container.innerHTML =
-    items.map((item, i) => `<span class="tag">${escapeHtml(item)}<button data-remove-tag="${i}">x</button></span>`).join('') +
-    `<input type="text" class="tag-new-input" placeholder="add + Enter" size="20" />`;
-  container.querySelectorAll('[data-remove-tag]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      items.splice(Number(btn.dataset.removeTag), 1);
-      renderTags(container, items, onChange);
-      onChange?.();
-    });
-  });
-  const input = container.querySelector('.tag-new-input');
-  input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && input.value.trim()) {
-      items.push(input.value.trim());
-      renderTags(container, items, onChange);
-      container.querySelector('.tag-new-input').focus();
-      onChange?.();
-    }
-  });
-}
-
 // ============================================================================
 // Tab system: one function (openItem) handles every "click to open" anywhere.
 // ============================================================================
@@ -884,7 +862,7 @@ document.getElementById('add-shared-assertion-button').addEventListener('click',
   });
   if (!name) return;
   currentSuite.sharedAssertions = currentSuite.sharedAssertions ?? {};
-  currentSuite.sharedAssertions[name] = 'return true;';
+  currentSuite.sharedAssertions[name] = "assert(response.status).toBe(200);";
   try {
     await persist();
     renderSharedAssertions();
@@ -934,7 +912,7 @@ document.getElementById('clear-suite-state-button').addEventListener('click', ()
   setStatus(`Cleared session state for "${currentSuiteName}" — Suite history is untouched.`);
 });
 
-// A scenario with none of these is valid (lib/schema.js allows it) — it only fires its request,
+// A scenario with no assertionCode is valid (lib/schema.js allows it) — it only fires its request,
 // e.g. to set up state another scenario depends on.
 function getScenarioSteps(scenario) {
   if (Array.isArray(scenario.steps)) return scenario.steps;
@@ -942,10 +920,7 @@ function getScenarioSteps(scenario) {
 }
 
 function isSetupScenario(scenario) {
-  return getScenarioSteps(scenario).every((step) => {
-    const expect = step.expect ?? {};
-    return (expect.logContains?.length ?? 0) === 0 && (expect.logNotContains?.length ?? 0) === 0 && !expect.assertionCode;
-  });
+  return getScenarioSteps(scenario).every((step) => !step.expect?.assertionCode?.trim());
 }
 
 function renderScenarioList() {
@@ -1119,6 +1094,12 @@ function jsonViewerHtml(value) {
 function mountReadOnlyJsonViewers(container) {
   const editors = Array.from(container.querySelectorAll('textarea[data-json-viewer]')).map(attachReadOnlyJsonViewer);
   editors.forEach((cm) => cm.refresh());
+  // These get created in the same synchronous tick as their container's display is switched on
+  // (e.g. #config-form going from none to grid in renderDetail()) — occasionally the browser
+  // hasn't finished laying that out yet when CodeMirror measures itself here, leaving it blank
+  // until some unrelated interaction (a click, a resize) forces a re-measure. One more refresh on
+  // the next animation frame, after the browser has definitely painted, catches those stragglers.
+  requestAnimationFrame(() => editors.forEach((cm) => cm.refresh()));
   return editors;
 }
 
@@ -1126,41 +1107,88 @@ function disposeReadOnlyEditors(editors) {
   editors.forEach((cm) => cm.toTextArea());
 }
 
-const ASSERT_TYPE_LABELS = {
-  logContains: 'Log contains',
-  logNotContains: 'Log not contains',
-  assertionCode: 'Assertion code',
-};
-
 function assertIcon(status) {
   return { pass: '✔', fail: '✖', error: '⚠' }[status] ?? '?';
 }
 
-function assertValueHtml(value) {
-  if (value === null || value === undefined) return '<span class="hint">(none)</span>';
-  return `<code>${escapeHtml(String(value))}</code>`;
+// Collapses to one line and caps length for the table cell — the full text is still available via
+// the cell's title attribute (see assertsListHtml) so a long auto-captured expression never blows
+// up the layout but is never actually lost either.
+function truncateLabel(text, max = 60) {
+  const oneLine = text.replace(/\s+/g, ' ').trim();
+  return oneLine.length > max ? `${oneLine.slice(0, max - 1)}…` : oneLine;
 }
 
+// Handles both the current itemized shape ({type, matcher, negated, source, description}) and the
+// flat legacy shape saved by pre-upgrade runs on disk ({type: 'assertionCode'|'logContains'|
+// 'logNotContains', expected: true, actual}) — resultsStore never migrates old files, so Suite
+// history must keep rendering them sensibly forever.
+//
+// `description` is auto-captured from the source text of assert(...)'s argument (see
+// lib/assertionEngine.js's injectAssertLabels) whenever the scenario code didn't supply its own
+// label — e.g. `assert(response.status).toBe(200)` renders as "response.status — toBe()" instead
+// of a generic "assert(...).toBe()" that gave no clue what was actually being checked.
+function assertLabel(a) {
+  if (a.type === 'assert') {
+    const desc = a.description ? truncateLabel(a.description) : '(value)';
+    return `${desc} — ${a.negated ? 'not.' : ''}${a.matcher}()`;
+  }
+  if (a.type === 'logContains') return a.description ?? 'Log contains';
+  if (a.type === 'logNotContains') return a.description ?? 'Log not contains';
+  if (a.type === 'error') return 'Assertion error';
+  if (a.type === 'assertionCode') return 'Assertion code (legacy)';
+  return a.type;
+}
+
+function assertValueHtml(value) {
+  if (value === null || value === undefined) return '<span class="hint">(none)</span>';
+  const text = typeof value === 'object' ? JSON.stringify(value) : String(value);
+  return `<code>${escapeHtml(text)}</code>`;
+}
+
+// A one-line "✔ 3 passed" / "✖ 1 failed · 2 passed" summary — the worst status present decides
+// both the icon and which count leads.
+function assertsSummary(asserts) {
+  const counts = asserts.reduce((acc, a) => {
+    acc[a.status] = (acc[a.status] ?? 0) + 1;
+    return acc;
+  }, {});
+  const worst = counts.error ? 'error' : counts.fail ? 'fail' : 'pass';
+  const parts = [];
+  if (counts.error) parts.push(`${counts.error} error${counts.error > 1 ? 's' : ''}`);
+  if (counts.fail) parts.push(`${counts.fail} failed`);
+  if (counts.pass) parts.push(`${counts.pass} passed`);
+  return { worst, text: `${assertIcon(worst)} ${parts.join(' · ')}` };
+}
+
+// Collapsed by default to a one-line pass/fail summary — click to expand the full check/expected/
+// actual table. Defaults to already-expanded when anything failed or errored, since that's the
+// actionable detail you'd want to see immediately rather than behind an extra click; an all-passing
+// run collapses so it doesn't push everything else (Body, matched log lines) down the page.
 function assertsListHtml(asserts) {
   if (!asserts || asserts.length === 0) return '';
+  const { worst, text } = assertsSummary(asserts);
   return `
     <h2>Asserts</h2>
-    <table class="asserts-table">
-      <thead><tr><th></th><th>Check</th><th>Expected</th><th>Actual</th></tr></thead>
-      <tbody>
-        ${asserts
-          .map(
-            (a) => `
-          <tr class="assert-row assert-${a.status}">
-            <td>${assertIcon(a.status)}</td>
-            <td>${escapeHtml(ASSERT_TYPE_LABELS[a.type] ?? a.type)}</td>
-            <td>${assertValueHtml(a.expected)}</td>
-            <td>${assertValueHtml(a.actual)}</td>
-          </tr>`
-          )
-          .join('')}
-      </tbody>
-    </table>`;
+    <details class="asserts-collapsible"${worst !== 'pass' ? ' open' : ''}>
+      <summary class="asserts-summary-${worst}">${text}</summary>
+      <table class="asserts-table">
+        <thead><tr><th></th><th>Check</th><th>Expected</th><th>Actual</th></tr></thead>
+        <tbody>
+          ${asserts
+            .map(
+              (a) => `
+            <tr class="assert-row assert-${a.status}">
+              <td>${assertIcon(a.status)}</td>
+              <td title="${escapeHtml(a.description ?? '')}">${escapeHtml(assertLabel(a))}${a.source && a.source !== 'inline' ? ` <span class="mini-badge">${escapeHtml(a.source)}</span>` : ''}</td>
+              <td>${assertValueHtml(a.expected)}</td>
+              <td>${assertValueHtml(a.actual)}</td>
+            </tr>`
+            )
+            .join('')}
+        </tbody>
+      </table>
+    </details>`;
 }
 
 function scenarioHeaderHtml(scenario) {
@@ -1383,8 +1411,6 @@ let editingIndex = null;
 let activeTemplateName = null;
 let baseTemplateContent = null;
 let scenarioHeaderRows = [];
-let logContainsItems = [];
-let logNotContainsItems = [];
 
 const NO_TEMPLATE = '';
 
@@ -1446,7 +1472,6 @@ async function loadSingleStepForm(existing) {
 
   document.getElementById('modal-method').value = existing?.request?.method ?? 'POST';
   document.getElementById('modal-path').value = existing?.request?.path ?? '';
-  document.getElementById('modal-timeout').value = existing?.expect?.timeoutMs ?? '';
 
   const templateSelect = document.getElementById('modal-template');
   templateSelect.innerHTML =
@@ -1472,10 +1497,6 @@ async function loadSingleStepForm(existing) {
     valuePlaceholder: 'Value',
   });
 
-  logContainsItems = [...(existing?.expect?.logContains ?? [])];
-  logNotContainsItems = [...(existing?.expect?.logNotContains ?? [])];
-  renderTags(document.getElementById('modal-logcontains'), logContainsItems, updateSetupHint);
-  renderTags(document.getElementById('modal-lognotcontains'), logNotContainsItems, updateSetupHint);
   updateSetupHint();
 
   bodyEditor.refresh();
@@ -1604,8 +1625,7 @@ document.getElementById('add-step-button').addEventListener('click', () => {
 });
 
 function updateSetupHint() {
-  const hasChecks =
-    logContainsItems.length > 0 || logNotContainsItems.length > 0 || assertionCodeEditor.getValue().trim().length > 0;
+  const hasChecks = assertionCodeEditor.getValue().trim().length > 0;
   document.getElementById('setup-scenario-hint').style.display = hasChecks ? 'none' : 'block';
 }
 
@@ -1632,9 +1652,15 @@ document.getElementById('scenario-cancel').addEventListener('click', () => {
   loadConfigForm();
 });
 
+// The floating API reference panel (see .api-reference[open] .api-reference-body in autotest.css)
+// closes via this explicit button, in addition to <details>'s native click-the-summary-again
+// toggle — deliberately no click-outside-to-close, so it can stay open while editing.
+document.querySelector('[data-close-api-reference]').addEventListener('click', () => {
+  document.querySelector('.api-reference').open = false;
+});
+
 function buildRequestAndExpectFromSingleStepForm(editedBody) {
   const assertionCode = assertionCodeEditor.getValue().trim() || undefined;
-  const timeoutRaw = document.getElementById('modal-timeout').value;
   const request = {
     method: document.getElementById('modal-method').value,
     path: document.getElementById('modal-path').value.trim(),
@@ -1648,12 +1674,7 @@ function buildRequestAndExpectFromSingleStepForm(editedBody) {
   }
   return {
     request,
-    expect: {
-      logContains: [...logContainsItems],
-      logNotContains: [...logNotContainsItems],
-      timeoutMs: timeoutRaw ? Number(timeoutRaw) : undefined,
-      assertionCode,
-    },
+    expect: { assertionCode },
   };
 }
 
@@ -1718,7 +1739,7 @@ let editingSnippetName = null;
 function openSnippetEditor(name) {
   editingSnippetName = name;
   document.getElementById('snippet-editor-title').textContent = `Shared assertion: ${name}`;
-  snippetCodeEditor.setValue(currentSuite.sharedAssertions[name] ?? 'return true;');
+  snippetCodeEditor.setValue(currentSuite.sharedAssertions[name] ?? "assert(response.status).toBe(200);");
   document.getElementById('snippet-error').textContent = '';
   snippetEditor.style.display = 'block';
   workbenchGrid.classList.remove('right-collapsed');
@@ -2000,6 +2021,84 @@ async function openHistoryRunTab(suiteName, fileName) {
   });
 }
 
+// ---------- Docs: syntax-highlight the static example snippets in the API reference ----------
+// Hand-rolled rather than pulling in a library — the snippets are small, fixed, known-JS-only text,
+// and reusing CodeMirror here would mean juggling textarea->editor lifecycle (mount/refresh/dispose)
+// for content that never changes, purely for display. Token classes (tok-keyword/variable/property/
+// number/string/operator/atom/comment) and their colors in autotest.css were lifted directly from
+// the live assertion-code editor's own material-darker theme, so these look like the same language.
+
+const JS_KEYWORDS = new Set([
+  'await', 'async', 'return', 'new', 'typeof', 'function', 'const', 'let', 'var',
+  'if', 'else', 'throw', 'in', 'of', 'instanceof', 'void', 'delete', 'yield',
+]);
+const JS_ATOMS = new Set(['true', 'false', 'null', 'undefined', 'NaN', 'Infinity']);
+const OPERATORS = ['===', '!==', '==', '!=', '<=', '>=', '&&', '||', '=>', '+', '-', '*', '/', '%', '<', '>', '=', '!'];
+
+function highlightJsSnippet(code) {
+  let html = '';
+  let i = 0;
+  const n = code.length;
+
+  while (i < n) {
+    const ch = code[i];
+
+    if (ch === '/' && code[i + 1] === '/') {
+      const nl = code.indexOf('\n', i);
+      const stop = nl === -1 ? n : nl;
+      html += `<span class="tok-comment">${escapeHtml(code.slice(i, stop))}</span>`;
+      i = stop;
+      continue;
+    }
+
+    if (ch === '"' || ch === "'" || ch === '`') {
+      let j = i + 1;
+      while (j < n && code[j] !== ch) j += code[j] === '\\' ? 2 : 1;
+      j = Math.min(j + 1, n);
+      html += `<span class="tok-string">${escapeHtml(code.slice(i, j))}</span>`;
+      i = j;
+      continue;
+    }
+
+    if (/[0-9]/.test(ch)) {
+      let j = i;
+      while (j < n && /[0-9.]/.test(code[j])) j++;
+      html += `<span class="tok-number">${escapeHtml(code.slice(i, j))}</span>`;
+      i = j;
+      continue;
+    }
+
+    if (/[A-Za-z_$]/.test(ch)) {
+      let j = i;
+      while (j < n && /[A-Za-z0-9_$]/.test(code[j])) j++;
+      const word = code.slice(i, j);
+      const isProperty = code[i - 1] === '.';
+      const cls = isProperty ? 'tok-property' : JS_KEYWORDS.has(word) ? 'tok-keyword' : JS_ATOMS.has(word) ? 'tok-atom' : 'tok-variable';
+      html += `<span class="${cls}">${escapeHtml(word)}</span>`;
+      i = j;
+      continue;
+    }
+
+    const op = OPERATORS.find((o) => code.startsWith(o, i));
+    if (op) {
+      html += `<span class="tok-operator">${escapeHtml(op)}</span>`;
+      i += op.length;
+      continue;
+    }
+
+    html += escapeHtml(ch);
+    i++;
+  }
+  return html;
+}
+
+function highlightDocSnippets() {
+  document.querySelectorAll('.api-reference-body pre code').forEach((el) => {
+    el.innerHTML = highlightJsSnippet(el.textContent);
+  });
+}
+
 // ---------- Init ----------
 
+highlightDocSnippets();
 restoreFromUrl();

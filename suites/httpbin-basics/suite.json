@@ -1,6 +1,6 @@
 {
   "name": "httpbin-basics",
-  "description": "Demo suite against the public https://httpbin.org echo/status-code service — no local service or log file required. Since httpbin doesn't write to a log autotest can tail, every scenario here verifies the response itself via assertionCode rather than logContains/logNotContains. logFile below is a harmless scratch path, unused by any scenario.",
+  "description": "Demo suite against the public https://httpbin.org echo/status-code service — no local service or log file required. Since httpbin doesn't write to a log autotest can tail, every scenario here verifies the response itself via assertionCode's assert(...) calls rather than assert.logContains/logNotContains. logFile below is a harmless scratch path, unused by any scenario.",
   "baseUrl": "https://httpbin.org",
   "logFile": "/tmp/autotest-httpbin-basics.log",
   "defaultTimeoutMs": 5000,
@@ -11,10 +11,11 @@
       "request": {
         "method": "GET",
         "path": "/status/200",
+        "headers": {},
         "body": {}
       },
       "expect": {
-        "assertionCode": "return response.status === 200;"
+        "assertionCode": "assert(response.status).toBe(200);"
       }
     },
     {
@@ -23,10 +24,11 @@
       "request": {
         "method": "GET",
         "path": "/status/404",
+        "headers": {},
         "body": {}
       },
       "expect": {
-        "assertionCode": "return response.status === 404;"
+        "assertionCode": "assert(response.status).toBe(404);"
       }
     },
     {
@@ -36,10 +38,12 @@
         "method": "POST",
         "path": "/post",
         "template": "echo-base.json",
-        "overrides": { "value": 42 }
+        "overrides": {
+          "value": 42
+        }
       },
       "expect": {
-        "assertionCode": "return response.status === 200 && response.body.json.scenario === 'baseline' && response.body.json.value === 42;"
+        "assertionCode": "assert(response.status).toBe(200);\nassert(response.body.json.scenario).toBe('baseline');\nassert(response.body.json.value).toBe(42);"
       }
     },
     {
@@ -52,10 +56,15 @@
             "method": "POST",
             "path": "/post",
             "template": "echo-base.json",
-            "overrides": { "scenario": "chained", "userId": 555 }
+            "overrides": {
+              "scenario": "chained",
+              "userId": 555
+            }
           },
           "expect": {},
-          "capture": { "capturedUserId": "response.body.json.userId" }
+          "capture": {
+            "capturedUserId": "response.body.json.userId"
+          }
         },
         {
           "name": "reuse captured value",
@@ -63,10 +72,13 @@
             "method": "POST",
             "path": "/post",
             "template": "echo-base.json",
-            "overrides": { "scenario": "chained-followup", "userId": "${vars.capturedUserId}" }
+            "overrides": {
+              "scenario": "chained-followup",
+              "userId": "${vars.capturedUserId}"
+            }
           },
           "expect": {
-            "assertionCode": "return response.body.json.userId === 555 && response.body.json.scenario === 'chained-followup';"
+            "assertionCode": "assert(response.body.json.userId).toBe(555);\nassert(response.body.json.scenario).toBe('chained-followup');"
           }
         }
       ]

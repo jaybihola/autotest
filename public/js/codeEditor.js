@@ -40,12 +40,33 @@ function attachReadOnlyJsonViewer(textarea) {
   return attachJsonEditor(textarea, { readOnly: true });
 }
 
-// Autocomplete for assertion-code editors: always offers the fixed scope variables, plus
-// `shared.<name>` for every currently-defined shared assertion (looked up live via getSharedNames,
-// so newly added ones show up without re-attaching anything). Triggers automatically after typing
-// "shared." and on Ctrl-Space anywhere else in the editor.
+// Autocomplete for assertion-code editors: always offers the fixed scope variables, `assert.<...>`
+// matcher/log-check names, plus `shared.<name>` for every currently-defined shared assertion
+// (looked up live via getSharedNames, so newly added ones show up without re-attaching anything).
+// Triggers automatically after typing "shared."/"assert." and on Ctrl-Space anywhere else.
 function attachAssertionAutocomplete(cm, getSharedNames) {
-  const SCOPE_WORDS = ['request', 'response', 'matchedLogLines', 'shared'];
+  const SCOPE_WORDS = ['request', 'response', 'matchedLogLines', 'steps', 'assert', 'shared'];
+  const ASSERT_MEMBERS = [
+    'logContains',
+    'logContainsAny',
+    'logNotContains',
+    'toBe',
+    'toEqual',
+    'toContain',
+    'toHaveLength',
+    'toBeDefined',
+    'toBeUndefined',
+    'toBeNull',
+    'toBeTruthy',
+    'toBeFalsy',
+    'toBeGreaterThan',
+    'toBeGreaterThanOrEqual',
+    'toBeLessThan',
+    'toBeLessThanOrEqual',
+    'toMatch',
+    'toBeOneOf',
+    'not',
+  ];
 
   function hint(editor) {
     const cursor = editor.getCursor();
@@ -55,6 +76,20 @@ function attachAssertionAutocomplete(cm, getSharedNames) {
     if (sharedMatch) {
       const partial = sharedMatch[1];
       const list = getSharedNames().filter((name) => name.startsWith(partial));
+      return {
+        list,
+        from: CodeMirror.Pos(cursor.line, cursor.ch - partial.length),
+        to: cursor,
+      };
+    }
+
+    // Matches both `assert.<...>` (the log-check methods) and `assert(x).<...>`/`.not.<...>` (the
+    // fluent chain) — any `.` preceded by "assert" or "not" text is close enough for a flat list of
+    // member names; CodeMirror's hint UI doesn't need real parsing to be useful here.
+    const assertMatch = line.match(/(?:assert|not)\.(\w*)$/);
+    if (assertMatch) {
+      const partial = assertMatch[1];
+      const list = ASSERT_MEMBERS.filter((name) => name.startsWith(partial));
       return {
         list,
         from: CodeMirror.Pos(cursor.line, cursor.ch - partial.length),
@@ -77,7 +112,7 @@ function attachAssertionAutocomplete(cm, getSharedNames) {
     if (change.text[0] === '.') {
       const cursor = editor.getCursor();
       const line = editor.getLine(cursor.line).slice(0, cursor.ch);
-      if (/shared\.$/.test(line)) {
+      if (/(?:shared|assert|not)\.$/.test(line)) {
         editor.showHint({ hint, completeSingle: false });
       }
     }

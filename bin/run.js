@@ -24,6 +24,33 @@ function statusIcon(status) {
   return { pass: '✔', fail: '✖', error: '⚠', skipped: '⏭' }[status] ?? '?';
 }
 
+// Handles both the current itemized shape and the flat legacy shape saved by pre-upgrade runs on
+// disk (see lib/assertionEngine.js / public/js/workbench.js's assertLabel for the same fallback).
+// `description` is auto-captured from the source text of assert(...)'s argument (see
+// lib/assertionEngine.js's injectAssertLabels) when the scenario code didn't supply its own label.
+function assertLabel(a) {
+  if (a.type === 'assert') {
+    const desc = a.description ? a.description.replace(/\s+/g, ' ').trim() : '(value)';
+    return `${desc} — ${a.negated ? 'not.' : ''}${a.matcher}()`;
+  }
+  if (a.type === 'logContains') return a.description ?? `logContains(${JSON.stringify(a.expected)})`;
+  if (a.type === 'logNotContains') return a.description ?? `logNotContains(${JSON.stringify(a.expected)})`;
+  if (a.type === 'error') return 'assertion error';
+  if (a.type === 'assertionCode') return 'assertion code (legacy)';
+  return a.type;
+}
+
+// Only fail/error entries print — keeps a fully green run exactly as quiet as before; this is
+// itemized detail for when something needs attention, not a verbose trace of everything that ran.
+function printAsserts(asserts, indent) {
+  for (const a of asserts ?? []) {
+    if (a.status === 'pass') continue;
+    const icon = a.status === 'error' ? '⚠' : '✖';
+    const src = a.source && a.source !== 'inline' ? ` [${a.source}]` : '';
+    console.log(`${indent}${icon} ${assertLabel(a)}${src} — expected ${JSON.stringify(a.expected)}, got ${JSON.stringify(a.actual)}`);
+  }
+}
+
 function printSummary(results) {
   const idWidth = Math.max(2, ...results.map((r) => r.id.length));
   for (const r of results) {
@@ -31,6 +58,13 @@ function printSummary(results) {
     const desc = r.description ?? '';
     const line = `${statusIcon(r.status)} ${idCol}  ${desc}`;
     console.log(r.reason ? `${line}\n    ${r.reason}` : line);
+
+    const steps = r.steps?.length ? r.steps : [r];
+    const multi = steps.length > 1;
+    steps.forEach((step, i) => {
+      const indent = multi ? `      [${step.name ?? `step ${i + 1}`}] ` : '    ';
+      printAsserts(step.asserts, indent);
+    });
   }
 
   const counts = results.reduce((acc, r) => {
