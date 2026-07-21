@@ -3,6 +3,13 @@ node_modules/
 # Internal-only docs (design rationale, agent-authoring spec) — kept locally, never pushed.
 /local-docs/
 
+# Only the 3 shipped demo suites are ever committed/pushed — any other suite folder (e.g. real,
+# non-public scenario data) is local-only by default.
+suites/*
+!suites/httpbin-basics/
+!suites/jsonplaceholder-crud/
+!suites/postman-echo-headers/
+
 # Per-run output — permanent locally, but disposable/regenerable, not versioned.
 suites/*/results/*.json
 
