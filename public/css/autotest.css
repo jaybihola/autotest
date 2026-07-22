@@ -809,6 +809,18 @@ tr.flow-step-row td { padding-top: 5px; padding-bottom: 5px; }
 .tab-button:hover { filter: none; color: var(--text); }
 .tab-button.active { color: var(--text); border-bottom-color: var(--accent); }
 
+.tab-count {
+  display: inline-block;
+  margin-left: 5px;
+  font-size: 10px;
+  font-family: var(--mono);
+  color: var(--text-dim);
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+  padding: 1px 6px;
+}
+.tab-button.active .tab-count { color: var(--accent); background: var(--accent-dim); }
+
 /* ---------- Shared "fills available height, independent-scrolling 2-column split" pattern ----------
    Used by both the live Request/Response editor and the History table/detail view (see further
    down) — same underlying layout problem in two places: a container toggled to display:flex (not
@@ -884,9 +896,92 @@ tr.flow-step-row td { padding-top: 5px; padding-bottom: 5px; }
    "not full height, lots of empty space" bug — do not add align-items: start back). */
 .request-response-split {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  /* Positioning context for the API reference popup below — anchors it to this pane instead of the
+     viewport, so it can't drift out over the right sidebar on a narrower window. */
+  position: relative;
 }
 
-.request-pane { padding-right: 20px; }
+/* The request pane as a whole is a flex column, not one scrolling block — everything above the
+   active sub-tab panel (identity, deps, step tabs, the request bar) stays a fixed size, and the
+   panel itself grows to fill whatever's left, scrolling internally. This is what lets the Body/Tests
+   CodeMirror editors actually use available vertical space instead of sitting at a fixed 320px with
+   dead space below them in a tall pane. */
+.request-pane {
+  display: flex;
+  flex-direction: column;
+  padding-right: 20px;
+  /* auto, not hidden — a multi-step scenario's extra chrome (step tabs, step name, capture rows)
+     can add up to more than the pane's height, and the editor below has its own min-height floor
+     (see .CodeMirror rule further down) it won't shrink past. When that happens the whole pane
+     scrolls rather than the editor getting squeezed down to unreadable. */
+  overflow-y: auto;
+}
+
+.request-pane > .config-identity,
+.request-pane > .config-deps,
+.request-pane > #step-tabs-bar,
+.request-pane > #step-error,
+.request-pane > #step-name-row {
+  flex: 0 0 auto;
+}
+
+/* flex-basis: 0 (not "auto") on every "grow to fill" item in this chain — with "auto", the browser
+   needs to measure each item's own content height before it can distribute grow/shrink space, and a
+   CodeMirror child sized via height:100% has no content-based height of its own to measure (100% of
+   an as-yet-undetermined size resolves to ~0), so the whole chain collapsed to near-nothing. Basis 0
+   skips straight to space distribution, sidestepping that circularity.
+   No min-height override on #step-form itself (default auto = content-based floor) — a multi-step
+   scenario's extra chrome (step tabs, capture rows) can add up to more than fits, and when it does
+   this is what makes it overflow into .request-pane's own scroll instead of the panels below being
+   compressed past their own min-height (see next rule) into unreadable. */
+#step-form { display: flex; flex-direction: column; flex: 1 1 0; }
+
+#step-form > .request-bar,
+#step-form > .request-bar-secondary,
+#step-form > .detail-tabs,
+#step-form > #step-capture-row,
+#step-form > #add-step-button,
+#step-form > #step-actions-row {
+  flex: 0 0 auto;
+}
+
+#subtab-body-panel,
+#subtab-tests-panel {
+  flex: 1 1 0;
+  min-height: 220px; /* floor — see the #step-form comment above for why this matters */
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+
+#subtab-headers-panel { flex: 0 0 auto; overflow-y: auto; }
+
+#subtab-body-panel label.hint,
+#subtab-tests-panel > label {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+#subtab-tests-panel #setup-scenario-hint,
+#subtab-tests-panel .api-reference {
+  flex: 0 0 auto;
+}
+
+/* Overrides the app-wide fixed 320px editable-CodeMirror height (autotest.css's own .CodeMirror
+   rule) — these two specifically live inside the flex-grow panels above, so they should fill
+   whatever height is actually available instead of a fixed number. */
+#subtab-body-panel .CodeMirror,
+#subtab-tests-panel .CodeMirror {
+  height: 100%;
+  min-height: 120px;
+}
+
+.request-pane > #modal-error,
+.request-pane > .config-actions {
+  flex: 0 0 auto;
+}
 
 .config-identity { margin-bottom: 16px; }
 .config-identity input { font-size: 15px; }
@@ -899,10 +994,62 @@ tr.flow-step-row td { padding-top: 5px; padding-bottom: 5px; }
 
 /* ---------- Multi-step editor + Response step timeline (phase 9) ---------- */
 
-#step-tabs-bar { margin-bottom: 16px; }
-#step-tabs-bar #add-step-inline-button { margin-left: auto; }
+#step-tabs-bar { margin-bottom: 16px; gap: 4px; }
+#step-tabs-bar #add-step-inline-button,
+#step-tabs-bar .step-pill-add { margin-left: auto; }
 #step-name-row { margin-bottom: 16px; }
 .step-result-tabs { margin-bottom: 4px; }
+
+/* A connected stepper — numbered pills + arrow connectors — instead of a plain tab strip, so a
+   multi-step scenario visually reads as "these run in this order" rather than looking like just
+   another set of tabs (indistinguishable from the Body/Headers/Tests strip right below it). */
+.step-connector { color: var(--text-dim); font-size: 13px; flex: 0 0 auto; }
+
+.step-pill {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--bg-input);
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 5px 12px 5px 6px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.step-pill:hover { filter: none; border-color: var(--accent); color: var(--text); }
+.step-pill.active { background: var(--accent-dim); border-color: var(--accent); color: var(--text); }
+
+.step-pill-num {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.step-pill.active .step-pill-num { background: var(--accent); color: #0a0f0e; }
+
+.step-pill-add {
+  background: none;
+  color: var(--text-dim);
+  border: 1px dashed var(--border);
+  border-radius: 50%;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.step-pill-add:hover { filter: none; color: var(--text); border-color: var(--accent); }
 
 .api-reference summary { cursor: pointer; color: var(--text-dim); font-size: 13px; padding: 4px 0; list-style: none; }
 .api-reference summary::-webkit-details-marker { display: none; }
@@ -910,17 +1057,21 @@ tr.flow-step-row td { padding-top: 5px; padding-bottom: 5px; }
 .api-reference summary::before { content: '📖 '; }
 
 /* Opened, the reference floats free of the form instead of pushing the Tests sub-tab open and
-   forcing it to scroll — position:fixed takes it out of document flow entirely, with its own
-   internal scroll region, and deliberately has no dimming backdrop (unlike .modal-overlay) so the
-   scenario editor/code editor underneath stays fully clickable and editable while it's open. Only
-   dismissed explicitly (the close button, or the summary's native toggle), never by outside clicks
-   — that's the point, it's meant to stay open for reference while you keep working. */
+   forcing it to scroll — position:absolute (anchored to .request-response-split, not the viewport —
+   see that rule's own comment) takes it out of document flow, with its own internal scroll region,
+   and deliberately has no dimming backdrop (unlike .modal-overlay) so the scenario editor/code
+   editor underneath stays fully clickable and editable while it's open. Only dismissed explicitly
+   (the close button, or the summary's native toggle), never by outside clicks — that's the point,
+   it's meant to stay open for reference while you keep working. Anchoring to the pane instead of the
+   viewport (this used to be position:fixed) also means it can never drift out over the right sidebar
+   on a narrower window — it's always over the scenario editor itself. */
 .api-reference[open] .api-reference-body {
-  position: fixed;
-  top: 64px;
-  right: 20px;
+  position: absolute;
+  top: 0;
+  right: 0;
   width: 380px;
-  max-height: calc(100vh - 90px);
+  max-width: calc(100% - 20px);
+  max-height: 100%;
   overflow-y: auto;
   z-index: 60;
   margin-top: 0;
@@ -966,10 +1117,83 @@ tr.flow-step-row td { padding-top: 5px; padding-bottom: 5px; }
 .tok-comment { color: rgb(84, 84, 84); }
 .api-reference-body pre code { color: var(--text); }
 
-.request-line select#modal-template { flex: 1 1 auto; max-width: 260px; }
-.request-line input#modal-path { flex: 1 1 160px; }
+/* ---------- Request bar (Postman-style: method + URL is the dominant, first thing you see) ---------- */
+
+.request-bar { display: flex; gap: 8px; margin-bottom: 8px; }
+
+select.method-select {
+  flex: 0 0 auto;
+  width: 108px;
+  font-weight: 700;
+  text-align: center;
+  text-align-last: center;
+  cursor: pointer;
+}
+
+/* Postman's own colored-verb convention — a request's method is the first thing that should read at
+   a glance, before the path even registers. */
+select.method-select.method-GET { color: var(--pass); border-color: var(--pass); }
+select.method-select.method-POST { color: var(--link); border-color: var(--link); }
+select.method-select.method-PUT { color: var(--error); border-color: var(--error); }
+select.method-select.method-DELETE { color: var(--fail); border-color: var(--fail); }
+
+.request-url-field {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding-left: 10px;
+  transition: border-color 0.15s ease;
+}
+
+.request-url-field:focus-within { border-color: var(--accent); }
+
+.request-url-base {
+  /* Capped so a long baseUrl can never squeeze the actually-editable path down to nothing (was
+     shrinking it to ~20px) — the path is what this form edits, the base is just context. */
+  flex: 0 1 auto;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-dim);
+  font-family: var(--mono);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+input.request-url-input {
+  flex: 1 1 120px;
+  min-width: 120px;
+  border: none;
+  background: transparent;
+}
+
+/* Template picker + reset/save-as-template: secondary controls, not part of the at-a-glance request
+   identity above, so a smaller/dimmer row rather than competing with the method+URL bar. */
+.request-bar-secondary { margin-bottom: 16px; }
+.request-bar-secondary select#modal-template { flex: 0 1 auto; max-width: 220px; font-size: 12px; }
+.request-bar-secondary button { font-size: 12px; padding: 5px 10px; }
 
 .config-actions { margin-top: 16px; }
+
+/* Unsaved-edits indicator (see markFormDirty/updateSaveIndicator in workbench.js) — a small dot on
+   Save itself rather than pulling in a whole "dirty state" concept elsewhere, so it's right where
+   you'd look to resolve it. */
+#scenario-save.has-unsaved-changes { position: relative; }
+#scenario-save.has-unsaved-changes::after {
+  content: '';
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--error);
+  border: 2px solid var(--bg);
+}
 
 /* ---------- Right pane ---------- */
 
@@ -983,23 +1207,24 @@ tr.flow-step-row td { padding-top: 5px; padding-bottom: 5px; }
 #runs-table .count-fail { color: var(--fail); }
 #runs-table .count-error { color: var(--error); }
 
+.field-list { display: flex; flex-direction: column; gap: 8px; }
+.field-list label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--text-dim); }
+
 /* A vertical list of rows (each field gets its own padded, divided row) rather than a tight stack —
    deliberately spends more of the panel's vertical space per field instead of clumping everything
-   into a short block with empty space below it. */
-.field-list { display: flex; flex-direction: column; }
+   into a short block with empty space below it. Scoped to Suite settings/Headers specifically (not
+   the bare .field-list class) — the scenario page reuses .field-list for several much denser spots
+   (ID/description, per-step capture rows, the Tests tab) that want the tight version instead. */
+.suite-detail-settings-col .field-list { gap: 0; }
 
-.field-list label {
-  display: flex;
-  flex-direction: column;
+.suite-detail-settings-col .field-list label {
   gap: 6px;
-  font-size: 12px;
-  color: var(--text-dim);
   padding: 16px 2px;
   border-bottom: 1px solid var(--border-subtle);
 }
 
-.field-list label:first-child { padding-top: 4px; }
-.field-list label:last-child { border-bottom: none; padding-bottom: 4px; }
+.suite-detail-settings-col .field-list label:first-child { padding-top: 4px; }
+.suite-detail-settings-col .field-list label:last-child { border-bottom: none; padding-bottom: 4px; }
 
 /* Header key/value rows: stretch to fill whatever width the (now much wider) Headers page has,
    instead of the small fixed-character-width inputs a `size` attribute gives — value gets more of
@@ -1106,6 +1331,27 @@ tr.flow-step-row td { padding-top: 5px; padding-bottom: 5px; }
 .assert-row.assert-pass td { background: rgba(110, 231, 135, 0.06); }
 .assert-row.assert-fail td { background: rgba(255, 107, 107, 0.08); color: var(--fail); }
 .assert-row.assert-error td { background: rgba(245, 194, 107, 0.08); color: var(--error); }
+
+/* ---------- Response viewer: status pill + Body/Tests/Logs sub-tabs (scenario tab only — see
+   respSubtabsHtml/wireRespSubtabs in workbench.js; the History tab's own detail panel keeps its
+   simpler stacked layout via historyStepDetailHtml, untouched by this) ---------- */
+
+.response-summary-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+
+.http-status-pill {
+  font-family: var(--mono);
+  font-weight: 700;
+  font-size: 13px;
+  padding: 3px 9px;
+  border-radius: 4px;
+}
+.http-status-pill.status-2xx { color: var(--pass); background: rgba(110, 231, 135, 0.12); }
+.http-status-pill.status-3xx { color: var(--link); background: rgba(110, 168, 254, 0.12); }
+.http-status-pill.status-4xx { color: var(--error); background: rgba(245, 194, 107, 0.12); }
+.http-status-pill.status-5xx { color: var(--fail); background: rgba(255, 107, 107, 0.12); }
+
+.resp-subtabs { margin-bottom: 12px; }
+.resp-subtab-panel .json-viewer { margin-bottom: 0; }
 
 .tag-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
 .tag {

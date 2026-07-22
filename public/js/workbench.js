@@ -51,6 +51,14 @@ let stepsDraft = [];
 let activeStepIndex = 0;
 let stepCaptureRows = [];
 let activeResponseEditors = [];
+let formDirty = false; // unsaved edits in the scenario form — see markFormDirty/updateSaveIndicator
+// "+ Add scenario" opens a real (draft) tab now instead of bypassing the tab system entirely — the
+// in-progress field values captured when navigating away from it (see snapshotActiveTabUiState),
+// keyed by that tab's id so switching back restores them instead of a blank form. Single-step drafts
+// only (see loadConfigForm's consumer) — a draft you'd already switched to steps mode for resets if
+// you navigate away, an accepted gap given how rarely you'd do that before ever saving once.
+let newScenarioDrafts = {};
+let pendingNewScenarioDraft = null;
 
 // -- History (global list -> one run's scenario table -> scenario detail popup). Shared by both
 // the "history" tab's own drill-down and any standalone "historyRun" tab — only one tab is ever
@@ -76,7 +84,35 @@ const templateEditor = attachJsonEditor(document.getElementById('template-editor
 const getSharedNames = () => Object.keys(currentSuite?.sharedAssertions ?? {});
 attachAssertionAutocomplete(assertionCodeEditor, getSharedNames);
 attachAssertionAutocomplete(snippetCodeEditor, getSharedNames);
-assertionCodeEditor.on('change', () => updateSetupHint());
+assertionCodeEditor.on('change', (cm, changeObj) => {
+  updateSetupHint();
+  updateTabCounts();
+  // origin === 'setValue' is CodeMirror's own signal for a programmatic .setValue() (loading a
+  // scenario, switching step tabs, restoring a draft) — only a real 'origin' (user typed/pasted/
+  // deleted) should mark the form dirty, or every fresh load would show as having unsaved changes.
+  if (changeObj.origin !== 'setValue') markFormDirty();
+});
+bodyEditor.on('change', (cm, changeObj) => {
+  if (changeObj.origin !== 'setValue') markFormDirty();
+});
+
+function markFormDirty() {
+  if (formDirty) return;
+  formDirty = true;
+  updateSaveIndicator();
+}
+
+function updateSaveIndicator() {
+  document.getElementById('scenario-save').classList.toggle('has-unsaved-changes', formDirty);
+}
+
+// Delegated on the stable #config-form container (its own descendants get repopulated/rebuilt in
+// place — see loadStepFormFields/renderKeyValueRows — but the container itself never does, so one
+// listener attached once at load covers every field for the lifetime of the page, including ones
+// added later like a freshly-added header row). 'input' catches text/textarea typing live; 'change'
+// catches the method/template selects and the skip checkbox, which don't fire 'input'.
+document.getElementById('config-form').addEventListener('input', markFormDirty);
+document.getElementById('config-form').addEventListener('change', markFormDirty);
 
 function setStatus(text, isError = false) {
   const runStatus = document.getElementById('run-status');
@@ -492,7 +528,7 @@ function rowsToHeaders(rows) {
   return result;
 }
 
-function renderKeyValueRows(container, rows, { keyPlaceholder, valuePlaceholder }) {
+function renderKeyValueRows(container, rows, { keyPlaceholder, valuePlaceholder, onChange }) {
   container.innerHTML = rows
     .map(
       (row, i) => `
@@ -507,15 +543,20 @@ function renderKeyValueRows(container, rows, { keyPlaceholder, valuePlaceholder 
     .join('');
   suppressHoverFlicker(container);
   container.querySelectorAll('[data-row]').forEach((rowEl, i) => {
-    rowEl.querySelector('.kv-key').addEventListener('input', (e) => (rows[i].key = e.target.value));
+    rowEl.querySelector('.kv-key').addEventListener('input', (e) => {
+      rows[i].key = e.target.value;
+      onChange?.();
+    });
     rowEl.querySelector('.kv-value').addEventListener('input', (e) => (rows[i].value = e.target.value));
   });
   container.querySelectorAll('[data-remove-row]').forEach((btn) => {
     btn.addEventListener('click', () => {
       rows.splice(Number(btn.dataset.removeRow), 1);
-      renderKeyValueRows(container, rows, { keyPlaceholder, valuePlaceholder });
+      renderKeyValueRows(container, rows, { keyPlaceholder, valuePlaceholder, onChange });
+      onChange?.();
     });
   });
+  onChange?.();
 }
 
 // ============================================================================
@@ -526,6 +567,8 @@ function tabId(descriptor) {
   switch (descriptor.type) {
     case 'scenario':
       return `scenario:${descriptor.suiteName}:${descriptor.scenarioId}`;
+    case 'newScenario':
+      return `newScenario:${descriptor.suiteName}`;
     case 'suiteDetail':
       return `suiteDetail:${descriptor.suiteName}`;
     case 'historyRun':
@@ -541,6 +584,8 @@ function tabTitle(descriptor) {
   switch (descriptor.type) {
     case 'scenario':
       return descriptor.scenarioId;
+    case 'newScenario':
+      return 'New scenario';
     case 'suiteDetail':
       return descriptor.suiteName.split('/').pop();
     case 'historyRun':
@@ -581,8 +626,18 @@ async function openItem(descriptor, { newTab = false, fromUrl = false } = {}) {
   }
 
   const activeIndex = openTabs.findIndex((t) => t.id === activeTabId);
-  if (activeIndex >= 0) openTabs[activeIndex] = tab;
-  else openTabs.push(tab);
+  if (activeIndex >= 0) {
+    // Overwriting the active tab's own slot ("open in current tab," not a real tab switch) means
+    // activateTab's usual `openTabs.find(t => t.id === activeTabId)` lookup would find nothing once
+    // this array write lands (the id it's searching for no longer exists in the array) — snapshot
+    // the outgoing tab's state here first, or e.g. a draft-scenario tab replaced this way (the
+    // common case — clicking any other scenario without Cmd/Ctrl) would silently lose its state
+    // with no snapshot ever taken.
+    snapshotActiveTabUiState(openTabs[activeIndex]);
+    openTabs[activeIndex] = tab;
+  } else {
+    openTabs.push(tab);
+  }
   persistOpenTabs();
   await activateTab(tab.id, { fromUrl });
 }
@@ -607,6 +662,9 @@ async function activateTab(id, { fromUrl = false } = {}) {
 function snapshotActiveTabUiState(tab) {
   if (tab.type === 'scenario') {
     saveTabUiState(tab.id, { activeRequestSubTab });
+  } else if (tab.type === 'newScenario') {
+    saveTabUiState(tab.id, { activeRequestSubTab });
+    if (!usingStepsMode) snapshotNewScenarioDraft(tab.id);
   } else if (tab.type === 'suiteDetail') {
     saveTabUiState(tab.id, { filterText: document.getElementById('filter-input').value, activeSettingsPanel });
   }
@@ -618,6 +676,7 @@ function closeTab(id) {
   const wasActive = id === activeTabId;
   openTabs.splice(index, 1);
   delete tabUiState[id];
+  delete newScenarioDrafts[id];
   sessionStorage.setItem(TAB_UI_STATE_KEY, JSON.stringify(tabUiState));
   persistOpenTabs();
 
@@ -671,7 +730,7 @@ function showActiveTabContent() {
   document.getElementById('empty-tab-state').style.display = type ? 'none' : 'flex';
   // 'flex'/'block' (not fighting each view's own internal layout) so each tab's own flex-column
   // sizing (independent scroll regions, see autotest.css) keeps working when it becomes visible.
-  document.getElementById('scenario-tab-view').style.display = type === 'scenario' ? 'flex' : 'none';
+  document.getElementById('scenario-tab-view').style.display = type === 'scenario' || type === 'newScenario' ? 'flex' : 'none';
   document.getElementById('suite-detail-tab-view').style.display = type === 'suiteDetail' ? 'flex' : 'none';
   // Re-applies now that the tab container itself is actually visible — matters when 'settings' is
   // already the restored active page on load (see renderSettingsPanelVisibility's auto-grow note).
@@ -710,6 +769,13 @@ async function loadTabContent(tab) {
     renderDetail();
     expandTreeToSuite(tab.suiteName);
     renderTree();
+  } else if (tab.type === 'newScenario') {
+    await useSuite(tab.suiteName);
+    selectedScenarioId = null;
+    isCreatingNew = true;
+    activeRequestSubTab = tabUiState[tab.id]?.activeRequestSubTab ?? 'body';
+    pendingNewScenarioDraft = newScenarioDrafts[tab.id] ?? null;
+    renderDetail();
   } else if (tab.type === 'suiteDetail') {
     await useSuite(tab.suiteName);
     const restoredFilter = tabUiState[tab.id]?.filterText ?? '';
@@ -1348,12 +1414,12 @@ function isSetupScenario(scenario) {
   return getScenarioSteps(scenario).every((step) => !step.expect?.assertionCode?.trim());
 }
 
-// Each logContains/logNotContains string is its own independent pass/fail check; assertionCode is
-// one function body (however many assert() calls it makes inside, we can't see in from here — it
-// counts as 1).
+// expect.logContains/logNotContains were retired in favor of assert.logContains()/etc. calls inside
+// assertionCode (lib/schema.js rejects a scenario that still sets either) — the only real signal
+// left is however many assert(...)/assert.log*(...) call sites the code itself has, same heuristic
+// the live Tests-tab badge uses (see countAssertionCalls).
 function stepAssertCount(step) {
-  const expect = step.expect ?? {};
-  return (expect.logContains?.length ?? 0) + (expect.logNotContains?.length ?? 0) + (expect.assertionCode?.trim() ? 1 : 0);
+  return countAssertionCalls(step.expect?.assertionCode);
 }
 
 function scenarioAssertCount(scenario) {
@@ -1612,11 +1678,8 @@ function renderScenarioList() {
   });
 }
 
-document.getElementById('add-scenario-button').addEventListener('click', () => {
-  selectedScenarioId = null;
-  isCreatingNew = true;
-  activeRequestSubTab = 'body';
-  renderDetailInline();
+document.getElementById('add-scenario-button').addEventListener('click', (e) => {
+  openItem({ type: 'newScenario', suiteName: currentSuiteName }, { newTab: e.metaKey || e.ctrlKey });
 });
 
 // ============================================================================
@@ -1810,15 +1873,6 @@ document.getElementById('csv-import-confirm').addEventListener('click', async ()
   }
 });
 
-// Opens a not-yet-saved draft directly in the scenario tab area without going through the tab
-// system (there's nothing to bookmark/reopen about an unsaved draft).
-function renderDetailInline() {
-  document.getElementById('suite-detail-tab-view').style.display = 'none';
-  document.getElementById('scenario-tab-view').style.display = 'flex';
-  document.getElementById('empty-tab-state').style.display = 'none';
-  renderDetail();
-}
-
 document.getElementById('filter-input').addEventListener('input', (e) => {
   currentFilter = parseFilter(e.target.value);
   renderScenarioList();
@@ -2005,6 +2059,32 @@ function assertsSummary(asserts) {
 // actual table. Defaults to already-expanded when anything failed or errored, since that's the
 // actionable detail you'd want to see immediately rather than behind an extra click; an all-passing
 // run collapses so it doesn't push everything else (Body, matched log lines) down the page.
+function assertsTableHtml(asserts) {
+  return `
+    <table class="asserts-table">
+      <thead><tr><th></th><th>Check</th><th>Expected</th><th>Actual</th></tr></thead>
+      <tbody>
+        ${asserts
+          .map(
+            (a) => `
+          <tr class="assert-row assert-${a.status}">
+            <td>${assertIcon(a.status)}</td>
+            <td title="${escapeHtml(a.description ?? '')}">${escapeHtml(assertLabel(a))}${a.source && a.source !== 'inline' ? ` <span class="mini-badge">${escapeHtml(a.source)}</span>` : ''}</td>
+            <td>${assertValueHtml(a.expected)}</td>
+            <td>${assertValueHtml(a.actual)}</td>
+          </tr>`
+          )
+          .join('')}
+      </tbody>
+    </table>`;
+}
+
+// Collapsed by default to a one-line pass/fail summary — click to expand the full check/expected/
+// actual table. Defaults to already-expanded when anything failed or errored, since that's the
+// actionable detail you'd want to see immediately rather than behind an extra click; an all-passing
+// run collapses so it doesn't push everything else (Body, matched log lines) down the page. Used by
+// the History tab's own step-detail renderer (historyStepDetailHtml) — the scenario tab's Response
+// pane uses the tabbed layout in respSubtabsHtml below instead.
 function assertsListHtml(asserts) {
   if (!asserts || asserts.length === 0) return '';
   const { worst, text } = assertsSummary(asserts);
@@ -2012,23 +2092,57 @@ function assertsListHtml(asserts) {
     <h2>Asserts</h2>
     <details class="asserts-collapsible"${worst !== 'pass' ? ' open' : ''}>
       <summary class="asserts-summary-${worst}">${text}</summary>
-      <table class="asserts-table">
-        <thead><tr><th></th><th>Check</th><th>Expected</th><th>Actual</th></tr></thead>
-        <tbody>
-          ${asserts
-            .map(
-              (a) => `
-            <tr class="assert-row assert-${a.status}">
-              <td>${assertIcon(a.status)}</td>
-              <td title="${escapeHtml(a.description ?? '')}">${escapeHtml(assertLabel(a))}${a.source && a.source !== 'inline' ? ` <span class="mini-badge">${escapeHtml(a.source)}</span>` : ''}</td>
-              <td>${assertValueHtml(a.expected)}</td>
-              <td>${assertValueHtml(a.actual)}</td>
-            </tr>`
-            )
-            .join('')}
-        </tbody>
-      </table>
+      ${assertsTableHtml(asserts)}
     </details>`;
+}
+
+// Color-coded by HTTP status range (Postman's own convention) — the numeric code is the very first
+// thing worth seeing about a response, before anything else on the page.
+function httpStatusPillHtml(status) {
+  if (status == null) return '';
+  let cls = 'status-2xx';
+  if (status >= 500) cls = 'status-5xx';
+  else if (status >= 400) cls = 'status-4xx';
+  else if (status >= 300) cls = 'status-3xx';
+  return `<span class="http-status-pill ${cls}">${status}</span>`;
+}
+
+// Body / Tests / Logs sub-tabs, mirroring the request side's own Body/Headers/Tests naming — Tests
+// defaults open when anything failed/errored (same "show the actionable thing first" logic
+// assertsListHtml used), otherwise Body (the common case: check the response looks right).
+function respSubtabsHtml(step) {
+  const asserts = step.asserts ?? [];
+  const logLines = step.matchedLogLines ?? [];
+  const { worst } = asserts.length ? assertsSummary(asserts) : { worst: 'pass' };
+  const defaultTab = asserts.length > 0 && worst !== 'pass' ? 'tests' : 'body';
+  const testsBadge = asserts.length ? `<span class="tab-count">${asserts.length}</span>` : '';
+  const logsBadge = logLines.length ? `<span class="tab-count">${logLines.length}</span>` : '';
+  return `
+    <div class="detail-tabs resp-subtabs">
+      <button class="tab-button${defaultTab === 'body' ? ' active' : ''}" data-resp-subtab="body">Body</button>
+      <button class="tab-button${defaultTab === 'tests' ? ' active' : ''}" data-resp-subtab="tests">Tests${testsBadge}</button>
+      <button class="tab-button" data-resp-subtab="logs">Logs${logsBadge}</button>
+    </div>
+    <div class="resp-subtab-panel" data-resp-panel="body" style="display:${defaultTab === 'body' ? 'block' : 'none'};">${jsonViewerHtml(step.response)}</div>
+    <div class="resp-subtab-panel" data-resp-panel="tests" style="display:${defaultTab === 'tests' ? 'block' : 'none'};">${asserts.length ? assertsTableHtml(asserts) : '<p class="hint">No checks configured for this step.</p>'}</div>
+    <div class="resp-subtab-panel" data-resp-panel="logs" style="display:${defaultTab === 'logs' ? 'block' : 'none'};"><pre>${escapeHtml(logLines.join('\n') || '(none)')}</pre></div>`;
+}
+
+// Sub-tab clicks are wired once per render, on the freshly-created buttons (same pattern
+// renderStepTimeline already uses for its own per-step tabs) — call right after setting whatever
+// container's innerHTML included respSubtabsHtml's output.
+function wireRespSubtabs(container) {
+  container.querySelectorAll('[data-resp-subtab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const tab = btn.dataset.respSubtab;
+      container.querySelectorAll('[data-resp-subtab]').forEach((b) => b.classList.toggle('active', b.dataset.respSubtab === tab));
+      container.querySelectorAll('[data-resp-panel]').forEach((p) => {
+        p.style.display = p.dataset.respPanel === tab ? 'block' : 'none';
+      });
+      const cm = container.querySelector(`[data-resp-panel="${tab}"] .CodeMirror`)?.CodeMirror;
+      cm?.refresh();
+    });
+  });
 }
 
 function scenarioHeaderHtml(scenario) {
@@ -2051,17 +2165,15 @@ function scenarioHeaderHtml(scenario) {
 }
 
 function stepResultDetailHtml(step, withHeading) {
-  const heading = withHeading
-    ? `<p class="row"><span>${statusBadge(step.status)}</span><span class="summary-line">${step.durationMs != null ? `${step.durationMs} ms` : ''}</span></p>`
-    : '';
+  const outcomeBadge = withHeading ? statusBadge(step.status) : '';
   return `
-    ${heading}
+    <div class="response-summary-bar">
+      ${httpStatusPillHtml(step.response?.status)}
+      ${step.durationMs != null ? `<span class="summary-line">${step.durationMs} ms</span>` : ''}
+      ${outcomeBadge}
+    </div>
     ${step.reason ? `<p class="hint" style="color:var(--fail);">${escapeHtml(step.reason)}</p>` : ''}
-    ${assertsListHtml(step.asserts)}
-    <h2 style="margin-top:0;">Body</h2>
-    ${jsonViewerHtml(step.response)}
-    <h2>Matched log lines</h2>
-    <pre>${escapeHtml((step.matchedLogLines ?? []).join('\n') || '(none)')}</pre>`;
+    ${respSubtabsHtml(step)}`;
 }
 
 // Renders a multi-step result's per-step tab bar + the active step's detail into `container`,
@@ -2082,10 +2194,12 @@ function renderStepTimeline(container, steps, stepDetailFn, editors, hint, activ
     )
     .join('');
   const active = steps[activeIndex];
+  // Just the step's name + outcome badge here — duration/HTTP status live in stepDetailFn's own
+  // response-summary-bar now, so showing duration in both places would just repeat it.
   const summaryHtml = `
     <p class="row" style="justify-content:space-between; margin:10px 0;">
       <strong>${escapeHtml(active.name || `Step ${activeIndex + 1}`)}</strong>
-      <span class="row">${statusBadge(active.status)}<span class="summary-line">${active.durationMs != null ? `${active.durationMs} ms` : ''}</span></span>
+      ${statusBadge(active.status)}
     </p>`;
 
   disposeReadOnlyEditors(editors.get());
@@ -2095,6 +2209,7 @@ function renderStepTimeline(container, steps, stepDetailFn, editors, hint, activ
     ${summaryHtml}
     ${stepDetailFn(active, false)}`;
   editors.set(mountReadOnlyJsonViewers(container));
+  wireRespSubtabs(container);
 
   container.querySelectorAll('[data-step-result-tab]').forEach((btn) => {
     btn.addEventListener('click', () =>
@@ -2125,6 +2240,7 @@ function renderResultInto(container, result, stepDetailFn, editors, { totalConfi
     disposeReadOnlyEditors(editors.get());
     container.innerHTML = stepDetailFn(steps[0], singleStepHeading);
     editors.set(mountReadOnlyJsonViewers(container));
+    wireRespSubtabs(container);
     return;
   }
 
@@ -2152,9 +2268,11 @@ function showRequestSubTab(tab) {
   document.getElementById('subtab-body').classList.toggle('active', tab === 'body');
   document.getElementById('subtab-headers').classList.toggle('active', tab === 'headers');
   document.getElementById('subtab-tests').classList.toggle('active', tab === 'tests');
-  document.getElementById('subtab-body-panel').style.display = tab === 'body' ? 'block' : 'none';
+  // Body/Tests use 'flex' (not 'block') so their CodeMirror editor can flex-grow to fill whatever
+  // vertical room the pane has, instead of sitting at a fixed height with dead space below it.
+  document.getElementById('subtab-body-panel').style.display = tab === 'body' ? 'flex' : 'none';
   document.getElementById('subtab-headers-panel').style.display = tab === 'headers' ? 'block' : 'none';
-  document.getElementById('subtab-tests-panel').style.display = tab === 'tests' ? 'block' : 'none';
+  document.getElementById('subtab-tests-panel').style.display = tab === 'tests' ? 'flex' : 'none';
   if (tab === 'body') bodyEditor.refresh();
   if (tab === 'tests') assertionCodeEditor.refresh();
 }
@@ -2340,9 +2458,87 @@ function updateBodyModeUi() {
     : 'No template — this is the literal request body.';
 }
 
+// Captures the draft new-scenario form's current raw field values (not parsed/validated — a
+// mid-edit body that's temporarily invalid JSON is still worth preserving) so switching away from
+// the draft tab and back doesn't silently blank it. Single-step only — see the module-level comment
+// on newScenarioDrafts.
+function snapshotNewScenarioDraft(tabId) {
+  newScenarioDrafts[tabId] = {
+    id: document.getElementById('modal-id').value,
+    description: document.getElementById('modal-description').value,
+    dependsOn: [...dependsOnItems],
+    skip: skipChecked,
+    method: document.getElementById('modal-method').value,
+    path: document.getElementById('modal-path').value,
+    templateName: activeTemplateName || null,
+    bodyText: bodyEditor.getValue(),
+    headerRows: scenarioHeaderRows.map((r) => ({ ...r })),
+    assertionText: assertionCodeEditor.getValue(),
+  };
+}
+
+async function restoreNewScenarioDraft(draft) {
+  document.getElementById('modal-id').value = draft.id;
+  document.getElementById('modal-description').value = draft.description;
+  document.getElementById('modal-error').textContent = '';
+
+  dependsOnItems = [...draft.dependsOn];
+  skipChecked = draft.skip;
+  document.getElementById('config-skip').checked = skipChecked;
+  renderDependsOn();
+
+  usingStepsMode = false;
+  setStepsModeUi(false);
+  document.getElementById('step-error').style.display = 'none';
+
+  document.getElementById('modal-method').value = draft.method;
+  updateMethodColor();
+  document.getElementById('modal-path').value = draft.path;
+  document.getElementById('request-url-base').textContent = currentSuite?.baseUrl ?? '';
+
+  const templateSelect = document.getElementById('modal-template');
+  templateSelect.innerHTML = templateSelectOptionsHtml();
+  activeTemplateName = draft.templateName ?? NO_TEMPLATE;
+  templateSelect.value = activeTemplateName;
+  updateBodyModeUi();
+  // Re-fetch the template so baseTemplateContent is correct for override-diffing on save, but keep
+  // showing the draft's own saved text rather than the freshly-resolved template — those can differ
+  // if the user had edited the body before navigating away.
+  baseTemplateContent = activeTemplateName ? await api.getTemplate(currentSuiteName, activeTemplateName).catch(() => null) : null;
+  bodyEditor.setValue(draft.bodyText);
+
+  assertionCodeEditor.setValue(draft.assertionText);
+
+  const sharedNames = getSharedNames();
+  document.getElementById('modal-shared-list').textContent = sharedNames.length
+    ? `Available in this suite: ${sharedNames.map((n) => `shared.${n}()`).join(', ')}`
+    : 'No shared assertions defined yet for this suite — add one in Suite settings.';
+
+  scenarioHeaderRows = draft.headerRows;
+  renderKeyValueRows(document.getElementById('modal-headers'), scenarioHeaderRows, {
+    keyPlaceholder: 'Header name',
+    valuePlaceholder: 'Value',
+    onChange: updateTabCounts,
+  });
+
+  updateSetupHint();
+  updateTabCounts();
+  bodyEditor.refresh();
+  assertionCodeEditor.refresh();
+}
+
 async function loadConfigForm() {
   const existing = selectedScenarioId ? currentSuite.scenarios.find((s) => s.id === selectedScenarioId) : null;
   editingIndex = existing ? currentSuite.scenarios.indexOf(existing) : null;
+
+  if (templateNames.length === 0) templateNames = await api.getTemplates(currentSuiteName);
+
+  const draft = pendingNewScenarioDraft;
+  pendingNewScenarioDraft = null;
+  if (!existing && draft) {
+    await restoreNewScenarioDraft(draft);
+    return;
+  }
 
   document.getElementById('modal-id').value = existing?.id ?? '';
   document.getElementById('modal-description').value = existing?.description ?? '';
@@ -2353,7 +2549,8 @@ async function loadConfigForm() {
   document.getElementById('config-skip').checked = skipChecked;
   renderDependsOn();
 
-  if (templateNames.length === 0) templateNames = await api.getTemplates(currentSuiteName);
+  formDirty = false;
+  updateSaveIndicator();
 
   usingStepsMode = Array.isArray(existing?.steps);
   setStepsModeUi(usingStepsMode);
@@ -2399,7 +2596,9 @@ async function loadStepFormFields(step) {
   }
 
   document.getElementById('modal-method').value = step.request?.method ?? 'POST';
+  updateMethodColor();
   document.getElementById('modal-path').value = step.request?.path ?? '';
+  document.getElementById('request-url-base').textContent = currentSuite?.baseUrl ?? '';
 
   const templateSelect = document.getElementById('modal-template');
   templateSelect.innerHTML = templateSelectOptionsHtml();
@@ -2421,13 +2620,17 @@ async function loadStepFormFields(step) {
   renderKeyValueRows(document.getElementById('modal-headers'), scenarioHeaderRows, {
     keyPlaceholder: 'Header name',
     valuePlaceholder: 'Value',
+    onChange: updateTabCounts,
   });
 
   updateSetupHint();
+  updateTabCounts();
 
   bodyEditor.refresh();
   assertionCodeEditor.refresh();
 }
+
+document.getElementById('modal-method').addEventListener('change', updateMethodColor);
 
 function renderDependsOn() {
   const container = document.getElementById('config-dependson');
@@ -2470,15 +2673,21 @@ document.getElementById('config-skip').addEventListener('change', (e) => {
   skipChecked = e.target.checked;
 });
 
+// A connected stepper (numbered pills + arrow connectors), not a plain tab strip — the point of
+// multi-step is that these run in this exact order, one after another, which a generic tab strip
+// (indistinguishable from Body/Headers/Tests just above it) didn't communicate at all.
 function renderStepTabs() {
   const container = document.getElementById('step-tabs-bar');
   container.innerHTML =
     stepsDraft
       .map(
-        (s, i) =>
-          `<button type="button" class="tab-button${i === activeStepIndex ? ' active' : ''}" data-step-tab="${i}">${escapeHtml(s.name || `Step ${i + 1}`)}</button>`
+        (s, i) => `
+          ${i > 0 ? '<span class="step-connector">→</span>' : ''}
+          <button type="button" class="step-pill${i === activeStepIndex ? ' active' : ''}" data-step-tab="${i}">
+            <span class="step-pill-num">${i + 1}</span>${escapeHtml(s.name || `Step ${i + 1}`)}
+          </button>`
       )
-      .join('') + `<button type="button" class="secondary" id="add-step-inline-button">+ step</button>`;
+      .join('') + `<button type="button" class="step-pill-add" id="add-step-inline-button" title="Add another step">+</button>`;
   container.querySelectorAll('[data-step-tab]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       if (!saveActiveStepFromEditor()) return;
@@ -2563,6 +2772,33 @@ document.getElementById('add-step-button').addEventListener('click', async () =>
 function updateSetupHint() {
   const hasChecks = assertionCodeEditor.getValue().trim().length > 0;
   document.getElementById('setup-scenario-hint').style.display = hasChecks ? 'none' : 'block';
+}
+
+// Colors the method select by its current value (Postman's colored-verb convention) — GET/POST/
+// PUT/DELETE each get their own accent so the request's method reads at a glance.
+function updateMethodColor() {
+  const select = document.getElementById('modal-method');
+  select.className = `method-select method-${select.value}`;
+}
+
+// A rough "how many checks does this have" count — counts assert(...)/assert.log*(...) call sites
+// in the (unexecuted) source text. Not a substitute for actually running it, just an at-a-glance
+// tab badge like Postman's own test-script count.
+function countAssertionCalls(code) {
+  const matches = code?.match(/\bassert(\.\w+)?\s*\(/g);
+  return matches ? matches.length : 0;
+}
+
+function updateTabCounts() {
+  const headerCount = scenarioHeaderRows.filter((r) => r.key.trim()).length;
+  const headersBadge = document.getElementById('subtab-headers-count');
+  headersBadge.textContent = String(headerCount);
+  headersBadge.style.display = headerCount > 0 ? '' : 'none';
+
+  const assertCount = countAssertionCalls(assertionCodeEditor.getValue());
+  const testsBadge = document.getElementById('subtab-tests-count');
+  testsBadge.textContent = String(assertCount);
+  testsBadge.style.display = assertCount > 0 ? '' : 'none';
 }
 
 document.getElementById('modal-template').addEventListener('change', async (e) => {
@@ -2657,6 +2893,7 @@ document.getElementById('add-header-row-modal').addEventListener('click', () => 
   renderKeyValueRows(document.getElementById('modal-headers'), scenarioHeaderRows, {
     keyPlaceholder: 'Header name',
     valuePlaceholder: 'Value',
+    onChange: updateTabCounts,
   });
 });
 
@@ -2735,6 +2972,7 @@ document.getElementById('scenario-save').addEventListener('click', async () => {
     isCreatingNew = false;
     renderScenarioList();
     if (wasNew) {
+      delete newScenarioDrafts[tabId({ type: 'newScenario', suiteName: currentSuiteName })];
       await openItem({ type: 'scenario', suiteName: currentSuiteName, scenarioId: scenario.id }, { newTab: false });
     } else {
       renderDetail();

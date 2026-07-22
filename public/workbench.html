@@ -82,11 +82,18 @@
               </div>
 
               <div id="step-form">
-                <div class="row request-line">
-                  <select id="modal-method">
+                <!-- Method + URL are the one thing you look at first on this whole page (Postman's
+                     own request bar) — everything else here is secondary, so it gets a smaller,
+                     de-emphasized row below rather than competing for the same visual weight. -->
+                <div class="request-bar">
+                  <select id="modal-method" class="method-select">
                     <option>GET</option><option>POST</option><option>PUT</option><option>DELETE</option>
                   </select>
-                  <input type="text" id="modal-path" placeholder="/orders" />
+                  <div class="request-url-field">
+                    <span class="request-url-base" id="request-url-base"></span><input type="text" id="modal-path" class="request-url-input" placeholder="/orders" />
+                  </div>
+                </div>
+                <div class="row request-bar-secondary">
                   <select id="modal-template" title="Template"></select>
                   <button type="button" id="reset-body-button" class="secondary" title="Discard your overrides — reload the template's own stored content">Reset to template</button>
                   <button type="button" id="save-as-template-button" class="secondary" title="Overwrite this template's stored content with what's currently in the Body editor below — affects every scenario using it">Save as template</button>
@@ -94,8 +101,8 @@
 
                 <div class="detail-tabs">
                   <button class="tab-button active" id="subtab-body">Body</button>
-                  <button class="tab-button" id="subtab-headers">Headers</button>
-                  <button class="tab-button" id="subtab-tests">Tests</button>
+                  <button class="tab-button" id="subtab-headers">Headers<span class="tab-count" id="subtab-headers-count" style="display:none;"></span></button>
+                  <button class="tab-button" id="subtab-tests">Tests<span class="tab-count" id="subtab-tests-count" style="display:none;"></span></button>
                 </div>
 
                 <div id="subtab-body-panel">
